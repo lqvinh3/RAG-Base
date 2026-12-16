@@ -1,0 +1,7 @@
+# Bỏ qua môi trường Python, bộ nhớ đệm và dữ liệu cục bộ.
+myven/
+__pycache__/
+*.py[cod]
+/db/*
+
+prompt.md

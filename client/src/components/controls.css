@@ -1,0 +1,50 @@
+.button { /* Dùng cùng dáng nút cho biểu mẫu, điều hướng và liên kết xem tệp. */
+  display: inline-flex; /* Căn chữ theo hai chiều. */
+  justify-content: center; /* Đặt chữ giữa chiều ngang. */
+  align-items: center; /* Đặt chữ giữa chiều dọc. */
+  min-height: 2.85rem; /* Giữ vùng bấm thuận tiện. */
+  padding: 0.6rem 0.95rem; /* Chừa khoảng trống quanh nhãn. */
+  border: 1px solid transparent; /* Chừa chỗ cho đường viền của nút phụ. */
+  border-radius: 0.65rem; /* Dùng cùng độ bo với ô nhập. */
+  background: transparent; /* Cho biến thể tự quyết định màu nền. */
+  color: inherit; /* Dùng màu chữ chung theo mặc định. */
+  font: inherit; /* Đồng bộ chữ với trang. */
+  font-weight: 650; /* Tăng độ rõ của nhãn nút. */
+  text-decoration: none; /* Dùng kiểu nút cho liên kết mở PDF. */
+  cursor: pointer; /* Báo đây là điều khiển có thể bấm. */
+} /* Kết thúc kiểu nút. */
+
+.button-compact { min-height: 2rem; padding: 0.27rem 0.58rem; border-radius: 0.45rem; font-size: 0.82rem; } /* Dùng nút xem gọn cạnh tiêu đề và trong danh sách. */
+.button:disabled { opacity: 0.52; cursor: default; } /* Phân biệt nút đang bị khóa. */
+.button-primary { background: var(--action); color: var(--action-text); } /* Dùng màu xanh lá cho thao tác chính. */
+.button-primary:hover:not(:disabled) { background: var(--action-hover); } /* Làm sáng nút chính lúc rê chuột. */
+.button-secondary { background: var(--surface-raised); border-color: var(--control-border); color: var(--text); } /* Dùng nền tối và viền sáng cho nút phụ. */
+.button-secondary:hover:not(:disabled) { background: var(--surface-active); } /* Làm rõ nút phụ khi rê chuột. */
+.button-danger { background: #3a2225; border-color: #88535a; color: var(--error); } /* Làm rõ thao tác xóa trong giao diện tối. */
+.button-danger:hover:not(:disabled) { background: #552a30; } /* Đổi nền nút xóa khi rê chuột. */
+.button-text { color: var(--accent); text-decoration: underline; text-underline-offset: 0.2em; } /* Định dạng thao tác đổi biểu mẫu. */
+
+.confirm-dialog { width: min(27rem, calc(100% - 2rem)); padding: 1.35rem; border: 1px solid var(--border); border-radius: 1rem; background: var(--surface); color: var(--text); box-shadow: 0 14px 45px #0008; } /* Căn modal theo kích thước màn hình. */
+.confirm-dialog::backdrop { background: #0009; } /* Làm tối trang khi chờ xác nhận. */
+.confirm-dialog h2 { margin: 0; font-size: 1.1rem; line-height: 1.45; overflow-wrap: anywhere; } /* Cho câu hỏi và tên tệp dài xuống dòng. */
+.confirm-dialog .error { margin-top: 0.75rem; } /* Giữ lỗi ngay trong modal khi cần thử lại. */
+.confirm-dialog-actions { display: flex; justify-content: end; gap: 0.65rem; margin-top: 1.2rem; } /* Đặt hai lựa chọn cạnh nhau. */
+
+.field { display: grid; min-width: 0; gap: 0.35rem; } /* Căn nhãn và trường nhập theo chiều dọc. */
+.field label { font-weight: 650; } /* Giữ nhãn dễ đọc trên nền tối. */
+.field-control { /* Dùng chung màu cho textbox, dropdown và textarea. */
+  width: 100%; /* Lấp đầy cột đã cấp. */
+  min-width: 0; /* Cho phép ô co lại trong bố cục hẹp. */
+  min-height: 2.85rem; /* Tạo vùng nhập đủ lớn. */
+  padding: 0.65rem 0.8rem; /* Chừa khoảng trống quanh văn bản. */
+  border: 1px solid var(--control-border); /* Phân biệt ô điều khiển với nền trang. */
+  border-radius: 0.65rem; /* Bo góc nhẹ cho các ô nhập. */
+  background: var(--surface-inset); /* Dùng nền tối cho các ô nhập. */
+  color: var(--text); /* Giữ chữ sáng và rõ. */
+  font: inherit; /* Dùng phông chữ thống nhất. */
+  line-height: 1.45; /* Cho chữ dễ đọc trong ô và textarea. */
+} /* Kết thúc kiểu nhập liệu. */
+
+.field-control::placeholder { color: var(--muted); opacity: 1; } /* Giữ gợi ý nhập dễ đọc. */
+.field-control:disabled { opacity: 0.62; } /* Nêu trạng thái đang bị khóa. */
+.text-area { resize: vertical; } /* Cho kéo giãn chiều cao của ô nhập nhiều dòng. */

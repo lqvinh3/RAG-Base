@@ -1,0 +1,42 @@
+import type { RoleId } from './roles' // Dùng cùng mã role với biểu mẫu.
+
+export type Session = { // Dữ liệu phiên trả về từ FastAPI.
+  access_token: string // Giữ JWT trong bộ nhớ của React.
+  phone: string // Số điện thoại của tài khoản đang dùng.
+  role: RoleId // Vai trò đã được SQLite lưu cho người dùng.
+} // Kết thúc kiểu phiên.
+
+export type Message = { // Dữ liệu cần để hiển thị một tin nhắn.
+  id: number // Dùng ID tin nhắn làm khóa của React.
+  role: 'a.i' | 'user' // Xác định người gửi tin nhắn.
+  text_chat: string // Nội dung dạng văn bản thuần.
+} // Kết thúc kiểu tin nhắn.
+
+export class ApiError extends Error { // Lưu mã HTTP để nhận biết khi phiên đã hết hạn.
+  readonly status: number // Giữ mã HTTP để nhận biết lỗi xác thực.
+
+  // Tạo lỗi từ thông báo trả về và mã trạng thái.
+  constructor(message: string, status: number) { // Khởi tạo lỗi có mã HTTP.
+    super(message) // Chuyển thông báo vào lớp lỗi chuẩn của JavaScript.
+    this.status = status // Lưu mã trạng thái trên đối tượng lỗi.
+  } // Kết thúc hàm tạo lỗi.
+} // Kết thúc lớp lỗi API.
+
+// Gọi FastAPI bằng đường dẫn cùng origin và gửi cookie khi cần.
+export async function api<T>(path: string, options: RequestInit = {}, token?: string): Promise<T> { // Trả dữ liệu JSON có kiểu.
+  const headers = new Headers(options.headers) // Bắt đầu từ các header của yêu cầu.
+  if (options.body) headers.set('Content-Type', 'application/json') // Các yêu cầu có dữ liệu dùng JSON.
+  if (token) headers.set('Authorization', 'Bearer ' + token) // Đưa access token vào header riêng.
+  const response = await fetch('/api' + path, { ...options, headers, credentials: 'same-origin' }) // Giữ cookie HttpOnly trong cơ chế của trình duyệt.
+  const data = response.status === 204 ? undefined : await response.json().catch(() => undefined) // Xử lý cả phản hồi rỗng và lỗi máy chủ.
+  if (!response.ok) { // Chuyển lỗi HTTP thành thông báo cho giao diện.
+    const message = typeof data?.detail === 'string' ? data.detail : 'Máy chủ chưa xử lý được yêu cầu.' // Dùng thông báo cụ thể nếu có.
+    throw new ApiError(message, response.status) // Giữ mã trạng thái cho logic làm mới phiên.
+  } // Kết thúc nhánh lỗi.
+  return data as T // Trả dữ liệu theo kiểu của endpoint.
+} // Kết thúc gọi API.
+
+// Chuyển lỗi API hoặc mất kết nối sang thông báo tiếng Việt.
+export function errorMessage(error: unknown): string { // Chọn thông báo an toàn để hiển thị.
+  return error instanceof ApiError ? error.message : 'Không kết nối được với máy chủ. Hãy thử lại.' // Báo lỗi mạng theo cách dễ hiểu.
+} // Kết thúc xử lý thông báo.

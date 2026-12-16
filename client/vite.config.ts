@@ -1,0 +1,44 @@
+import react from '@vitejs/plugin-react' // Nạp plugin React và hỗ trợ tải lại nhanh.
+import { defineConfig, loadEnv } from 'vite' // Đọc cấu hình backend của từng máy.
+import type { Plugin } from 'vite' // Dùng kiểu của phần xử lý HTML.
+
+const identifyGeneratedHtml: Plugin = { // Bổ sung __id cho thẻ do Vite tạo trong index.html.
+  name: 'vite-plugin-semantic-html-ids', // Đặt tên theo chức năng bổ sung mã HTML.
+  transformIndexHtml: { // Xử lý HTML sau khi Vite đã chèn tài nguyên.
+    order: 'post', // Đợi các thẻ script và link của Vite được sinh.
+    // Giữ nguyên mã thẻ đã khai báo và gán mã cho thẻ mới sinh.
+    handler(html) { // Dùng chung cho bản phát triển và bản build.
+      return html.replace(/<(script|link)\b([^>]*)>/g, (tag: string, element: string, attributes: string) => { // Xét các thẻ tài nguyên.
+        if (/\s__id\s*=/.test(attributes)) return tag // Giữ nguyên mã đã có trong nguồn HTML.
+        const source = /\s(?:src|href)="([^"]+)"/.exec(attributes)?.[1] // Đọc đường dẫn của tài nguyên.
+        if (element === 'link') { // Đánh dấu stylesheet hoặc module tải sớm.
+          const preload = /\srel="modulepreload"/.test(attributes) // Nhận biết module cần tải trước.
+          const filename = source?.split('/').pop()?.replace(/[^\w-]/g, '-') || 'module' // Tạo mã dựa trên tên module.
+          const semanticId = preload ? 'app-preload-' + filename : 'app-bundled-styles' // Gắn mã theo chức năng của liên kết.
+          return '<link __id="' + semanticId + '"' + attributes + '>' // Giữ nguyên các thuộc tính do Vite sinh.
+        } // Kết thúc nhận diện liên kết.
+        const semanticId = source === '/@vite/client' ? 'vite-dev-client-script' : source ? 'app-entry-script' : 'react-refresh-script' // Phân biệt mã ứng dụng và script hỗ trợ dev.
+        return '<script __id="' + semanticId + '"' + attributes + '>' // Giữ nguyên các thuộc tính của script.
+      }) // Kết thúc đánh dấu tài nguyên.
+    }, // Kết thúc biến đổi HTML.
+  }, // Kết thúc xử lý điểm vào của trang.
+} // Kết thúc cấu hình mã cho thẻ sinh tự động.
+
+
+// Dùng cùng cấu hình API khi phát triển và khi xem bản build.
+export default defineConfig(({ mode }) => { // Đọc cấu hình theo chế độ của Vite.
+  const env = loadEnv(mode, process.cwd(), 'CHAT_API_') // Cho máy cục bộ đặt địa chỉ backend riêng.
+  const localServer = { // Giữ một địa chỉ chung cho trang React.
+    host: '127.0.0.1', // Chỉ lắng nghe trên máy hiện tại.
+    port: 5173, // Dùng cổng được cho phép trong FastAPI.
+    strictPort: true, // Báo lỗi nếu cổng này đang bận.
+    cors: false, // Giữ tài nguyên Vite trong cùng origin.
+    proxy: { '/api': env.CHAT_API_TARGET || 'http://127.0.0.1:8000' }, // Chuyển API và cookie tới FastAPI hiện tại.
+    headers: { // Thêm header chung cho các trang Vite phục vụ.
+      'X-Content-Type-Options': 'nosniff', // Không tự đoán kiểu tài nguyên.
+      'X-Frame-Options': 'DENY', // Chặn nhúng ứng dụng trong iframe.
+      'Referrer-Policy': 'no-referrer', // Không chuyển URL nguồn sang trang khác.
+    }, // Kết thúc cấu hình header.
+  } // Kết thúc cấu hình máy chủ cục bộ.
+  return { plugins: [react(), identifyGeneratedHtml], server: localServer, preview: localServer } // Dùng React cho npm run dev và npm run preview.
+}) // Xuất cấu hình cho Vite.

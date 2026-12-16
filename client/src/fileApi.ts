@@ -1,0 +1,58 @@
+import { api, ApiError } from './api' // Dùng chung cách gọi và xử lý lỗi HTTP.
+
+export type SavedPdf = { // Thông tin PDF được xác nhận đã lưu trong SQLite.
+  id: number // Mã mở tệp PDF.
+  fileName: string // Tên gốc không gồm đuôi.
+  extention: string // Đuôi dùng để hiển thị tên đầy đủ.
+  pages: number // Số trang do máy chủ xác minh.
+  dung_luong: number // Dung lượng đã ghi vào đĩa.
+  creteAt: string // Thời điểm lưu ở định dạng UTC.
+  updateAt: string // Thời điểm cập nhật thông tin.
+} // Kết thúc kiểu dữ liệu PDF đã lưu.
+
+// Gửi PDF và đo tiến độ dựa trên byte đã chuyển tới máy chủ.
+export function savePdf(file: File, token: string, onProgress: (percent: number) => void, signal: AbortSignal): Promise<SavedPdf> { // Dùng XHR cho sự kiện tiến độ tải lên.
+  signal.throwIfAborted() // Dừng trước khi khởi tạo nếu trang đã hủy lượt tải.
+  return new Promise((resolve, reject) => { // Chờ máy chủ xác nhận lưu tệp và bản ghi.
+    const xhr = new XMLHttpRequest() // Tạo yêu cầu có theo dõi toàn bộ lượt chuyển.
+    const query = new URLSearchParams({ fileName: file.name }) // Mã hóa an toàn tên gốc của tài liệu.
+    xhr.open('POST', '/api/files?' + query.toString()) // Tải PDF tới cùng địa chỉ với React.
+    xhr.responseType = 'json' // Đọc metadata hoặc thông báo lỗi từ FastAPI.
+    xhr.setRequestHeader('Authorization', 'Bearer ' + token) // Xác định chủ sở hữu từ access token.
+    xhr.setRequestHeader('Content-Type', 'application/pdf') // Gửi nội dung PDF thô.
+    // Báo tiến độ theo kích thước gốc của tệp.
+    xhr.upload.onprogress = (event) => onProgress(Math.min(100, Math.floor(event.loaded / file.size * 100))) // Tính tỷ lệ từ số byte đã gửi.
+    // Chuyển sang trạng thái chờ máy chủ khi đã gửi đủ dữ liệu.
+    xhr.upload.onload = () => onProgress(100) // Đã gửi xong nhưng chưa xác nhận lưu.
+    // Chỉ hoàn tất khi API trả mã tạo bản ghi thành công.
+    xhr.onload = () => { // Đọc phản hồi sau khi máy chủ xử lý xong.
+      if (xhr.status === 201 && xhr.response) resolve(xhr.response as SavedPdf) // Trả bản ghi đã lưu thật.
+      else reject(new ApiError(xhr.response?.detail ?? 'Máy chủ chưa lưu được tệp PDF.', xhr.status)) // Giữ lỗi để trang xử lý.
+    } // Kết thúc nhận kết quả.
+    // Trả lỗi kết nối để giao diện mở lại nút.
+    xhr.onerror = () => reject(new Error('Lỗi kết nối khi tải PDF.')) // Xử lý mất mạng.
+    // Phản hồi khi người dùng rời trang trong lúc tải.
+    xhr.onabort = () => reject(new DOMException('Đã hủy tải tệp.', 'AbortError')) // Dừng cập nhật tiến độ.
+    // Dừng yêu cầu khi trang hủy lượt tải.
+    const abort = () => xhr.abort() // Ngắt kết nối đang truyền dữ liệu.
+    // Giải phóng bộ lắng nghe khi lượt tải đã kết thúc.
+    xhr.onloadend = () => signal.removeEventListener('abort', abort) // Không giữ yêu cầu sau khi xong.
+    signal.addEventListener('abort', abort, { once: true }) // Gắn vòng đời yêu cầu với trang.
+    xhr.send(file) // Bắt đầu gửi dữ liệu PDF.
+  }) // Chờ phản hồi thực tế từ máy chủ.
+} // Kết thúc tải PDF.
+
+// Tải PDF riêng tư bằng access token của người sở hữu.
+export async function fetchSavedPdf(id: number, token: string, signal: AbortSignal): Promise<Blob> { // Nhận nội dung PDF để mở trong trình xem.
+  const response = await fetch('/api/files/' + id + '/content', { signal, headers: { Authorization: 'Bearer ' + token } }) // Hủy yêu cầu khi đăng xuất và giữ token ngoài URL.
+  if (!response.ok) { // Đọc lỗi thay vì mở phản hồi JSON như PDF.
+    const error = await response.json().catch(() => null) // Chỉ dùng thông báo lỗi nếu có JSON.
+    throw new ApiError(error?.detail ?? 'Không mở được tệp PDF.', response.status) // Giữ mã HTTP cho xử lý phiên.
+  } // Kết thúc xử lý lỗi.
+  return response.blob() // Đọc đúng dữ liệu PDF máy chủ đã lưu.
+} // Kết thúc tải PDF để xem.
+
+// Yêu cầu máy chủ xóa PDF theo ID trong danh sách của người dùng.
+export async function deleteSavedPdf(id: number, token: string, signal: AbortSignal): Promise<void> { // Chờ xác nhận để cập nhật danh sách.
+  await api<void>('/files/' + id, { method: 'DELETE', signal }, token) // Đợi API xác nhận xóa PDF và bản ghi, giữ mọi phản hồi lỗi.
+} // Kết thúc thao tác xóa PDF.
