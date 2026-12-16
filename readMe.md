@@ -9,6 +9,7 @@ npm i
 yarn dev
 
 ===== run server Python fastAPI
+vào trong folder server tạo folder __USER_UPLOAD_PDF
 cd server
 python -m venv myven
 myven\Scripts\Activate.ps1
