@@ -10,8 +10,8 @@ import PdfFileInfo from './components/PdfFileInfo' // Hiển thị thông tin v�
 import type { PdfDetails } from './components/PdfFileInfo' // Dùng chung kiểu metadata của tệp.
 import SavedPdfList from './components/SavedPdfList' // Hiển thị PDF đã được máy chủ xác nhận.
 import UploadProgress from './components/UploadProgress' // Hiển thị tiến độ truyền và trạng thái ghi.
-import { deleteSavedPdf, fetchSavedPdf, savePdf } from './fileApi' // Tải, mở và xóa PDF theo quyền của tài khoản.
-import type { SavedPdf } from './fileApi' // Nhận các bản ghi PDF đã lưu.
+import { deleteSavedPdf, fetchSavedPdf, resumeVectorDb, savePdf } from './fileApi' // Tải, mở, tiếp tục và xóa PDF theo quyền của tài khoản.
+import type { SavedPdf, VectorDbJob } from './fileApi' // Nhận các bản ghi và tiến độ xử lý PDF.
 
 type Selection = PdfDetails & { file: File } // Giữ tệp gốc cạnh metadata để gửi khi người dùng bấm lưu.
 const MAX_UPLOAD_BYTES = 128 * 1024 * 1024 // Dùng cùng giới hạn dung lượng với FastAPI.
@@ -23,6 +23,8 @@ export default function NapDuLieu() { // Điều phối luồng chọn, xem và 
   const owner = session?.phone // Theo dõi tài khoản mà danh sách đang hiển thị.
   const [library, setLibrary] = useState<{ owner: string; files: SavedPdf[] } | null>(null) // Gắn danh sách riêng với một tài khoản.
   const activeLibrary = library?.owner === owner ? library : null // Không hiện danh sách của tài khoản trước dù đang chờ tải.
+  const [vectorProgress, setVectorProgress] = useState<{ owner: string; jobs: VectorDbJob[] } | null>(null)
+  const [resumingFileId, setResumingFileId] = useState<number | null>(null)
   const [progress, setProgress] = useState<number | null>(null) // Theo dõi tiến độ lượt tải hiện tại.
   const [savedSelectionId, setSavedSelectionId] = useState<number | null>(null) // Giữ ID khi máy chủ đã lưu tệp đang chọn.
   const [error, setError] = useState('') // Hiển thị lỗi chọn, lưu hoặc mở tệp.
@@ -35,6 +37,8 @@ export default function NapDuLieu() { // Điều phối luồng chọn, xem và 
   const preview = useRef<string | null>(null) // Giữ URL của bản xem cục bộ để thu hồi.
   const uploading = useRef<AbortController | null>(null) // Chặn lượt tải trùng và cho phép hủy khi rời trang.
   const deletingRequest = useRef<AbortController | null>(null) // Chặn yêu cầu xóa trùng và dọn khi rời trang.
+  const resumeRequest = useRef<AbortController | null>(null) // Giữ lượt tiếp tục đang chờ server.
+  const vectorRevision = useRef(0) // Bỏ kết quả poll bắt đầu trước khi một lượt tiếp tục được xác nhận.
 
   if (library && library.owner !== owner) { // Xóa dữ liệu của tài khoản cũ trước khi dựng lại trang.
     setLibrary(null) // Bỏ danh sách PDF riêng tư khỏi bộ nhớ.
@@ -66,12 +70,36 @@ export default function NapDuLieu() { // Điều phối luồng chọn, xem và 
     return () => controller.abort() // Không nhận kết quả của trang hoặc phiên đã đóng.
   }, [owner, request, signingOut]) // Không tải lại khi chỉ thay access token.
 
+  // Đọc tiến độ định kỳ khi thư viện mở. Hủy timer và yêu cầu khi đổi phiên.
+  useEffect(() => {
+    if (!owner || signingOut) return
+    const controller = new AbortController()
+    let timer: number | undefined
+    async function refreshJobs(account: string) {
+      const revision = vectorRevision.current
+      try {
+        const jobs = await request((token, signal) => api<VectorDbJob[]>('/files/vector-db', { signal }, token), controller.signal)
+        if (!controller.signal.aborted && revision === vectorRevision.current) setVectorProgress({ owner: account, jobs })
+      } catch {
+        // Giữ tiến độ gần nhất và đọc lại sau khi kết nối phục hồi.
+      } finally {
+        if (!controller.signal.aborted) timer = window.setTimeout(() => void refreshJobs(account), 5000)
+      }
+    }
+    void refreshJobs(owner)
+    return () => {
+      controller.abort()
+      window.clearTimeout(timer)
+    }
+  }, [owner, request, signingOut])
+
   // Dọn bản xem trước và các yêu cầu đang chạy khi rời trang.
   useEffect(() => { // Gắn tài nguyên cục bộ theo vòng đời trang.
     // Hủy lượt tải đang truyền và thu hồi URL xem trước.
     return () => { // Dọn riêng tài nguyên của trang Nạp Dữ liệu.
       uploading.current?.abort() // Hủy truyền PDF nếu trang đã đóng.
       deletingRequest.current?.abort() // Dừng chờ phản hồi xóa trên trang đã đóng.
+      resumeRequest.current?.abort() // Dừng chờ phản hồi tiếp tục trên trang đã đóng.
       readId.current += 1 // Bỏ kết quả đọc PDF cũ.
       if (preview.current) URL.revokeObjectURL(preview.current) // Xóa địa chỉ xem cục bộ.
     } // Kết thúc dọn trạng thái.
@@ -81,6 +109,29 @@ export default function NapDuLieu() { // Điều phối luồng chọn, xem và 
   function reportFileError(reason: unknown) { // Không hiển thị thông báo lỗi cho việc hủy có chủ đích.
     if (!(reason instanceof DOMException && reason.name === 'AbortError')) setError(errorMessage(reason)) // Giữ lỗi thao tác cạnh các nút.
   } // Kết thúc cập nhật lỗi.
+
+  // Gửi yêu cầu tiếp tục ngay từ thư viện và hiện mốc tiến độ server trả về.
+  async function resumeFile(file: SavedPdf) {
+    if (!owner || signingOut || resumeRequest.current) return
+    const controller = new AbortController()
+    resumeRequest.current = controller
+    setResumingFileId(file.id)
+    setError('')
+    try {
+      const job = await request((token, signal) => resumeVectorDb(file.id, token, signal), controller.signal)
+      if (controller.signal.aborted) return
+      vectorRevision.current += 1
+      setVectorProgress((previous) => ({
+        owner,
+        jobs: [...(previous?.owner === owner ? previous.jobs.filter((item) => item.fileId !== file.id) : []), job],
+      }))
+    } catch (reason) {
+      if (!controller.signal.aborted) reportFileError(reason)
+    } finally {
+      resumeRequest.current = null
+      if (!controller.signal.aborted) setResumingFileId(null)
+    }
+  }
 
   // Đọc đúng một PDF từ hộp thoại hoặc vùng kéo thả.
   async function readSelection(files: File[]) { // Chuẩn bị tệp và thông tin xem trước.
@@ -226,7 +277,8 @@ export default function NapDuLieu() { // Điều phối luồng chọn, xem và 
         {signingOut || !activeLibrary ? ( // Ẩn danh sách riêng trong lúc tải hoặc đóng phiên.
           <p __id="pdf-library-status" className="pdf-hint" role="status">{signingOut ? 'Đang đăng xuất…' : 'Đang tải danh sách…'}</p> // Hiển thị thao tác đang thực hiện.
         ) : ( // Chỉ hiện dữ liệu thuộc tài khoản hiện tại.
-          <SavedPdfList files={activeLibrary.files} onView={openSavedFile} onDelete={askToDelete} /> // Mỗi nhóm có nút xem và xóa riêng.
+          <SavedPdfList files={activeLibrary.files} vectorJobs={vectorProgress?.owner === owner ? vectorProgress?.jobs ?? null : null}
+            resumingFileId={resumingFileId} onResume={resumeFile} onView={openSavedFile} onDelete={askToDelete} /> // Mỗi nhóm dùng đúng trạng thái server trả về.
         )}{/* Kết thúc nội dung cột bên trái. */}
       </aside>{/* Kết thúc danh sách PDF đã lưu. */}
       <section __id="pdf-upload-workspace" className="workspace-page pdf-workspace">{/* Cột phải chứa vùng nạp và PDF được chọn. */}

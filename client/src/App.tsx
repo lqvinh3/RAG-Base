@@ -7,6 +7,7 @@ import Button from './components/Button' // Dùng nút chung cho menu trên màn
 import AccountBar from './components/AccountBar' // Hiển thị tài khoản trên mọi trang.
 
 const NapDuLieu = lazy(() => import('./NapDuLieu')) // Chỉ tải bộ đọc PDF khi người dùng mở Nạp Dữ liệu.
+const VtDbHandle = lazy(() => import('./VtDbHandle')) // Tải màn hình chọn trang khi cần.
 
 // Hiển thị trang chủ và đường dẫn tới các chức năng.
 function Home() { // Đặt Home làm màn hình đầu tiên của ứng dụng.
@@ -69,7 +70,7 @@ function WorkspaceLayout() { // Chỉ dựng bố cục này sau khi xác thực
 function signInDestination(candidate: unknown) { // Đọc đích do router ghi trước khi chuyển sang đăng nhập.
   if (typeof candidate !== 'string' || !candidate.startsWith('/') || candidate.startsWith('//')) return '/' // Về Trang chủ nếu không có địa chỉ nội bộ.
   const pathname = parsePath(candidate).pathname ?? '' // Tách đường dẫn để kiểm tra mà vẫn giữ query và hash khi điều hướng.
-  const allowed = ['/', '/NapDuLieu', '/chat'].some((path) => matchPath(path, pathname)) // Chỉ nhận các trang có trong ứng dụng.
+  const allowed = ['/', '/NapDuLieu', '/vtdbhandle', '/chat'].some((path) => matchPath(path, pathname)) // Chỉ nhận các trang có trong ứng dụng.
   return allowed ? candidate : '/' // Dùng Trang chủ nếu địa chỉ trước đó không khớp.
 } // Kết thúc kiểm tra đích điều hướng.
 
@@ -95,6 +96,7 @@ export default function App() { // Chặn truy cập tất cả trang ứng dụ
       <Route element={workspace}>{/* Chặn mọi tuyến bên dưới nếu chưa có phiên. */}
         <Route index element={<Home />} />{/* Mở Trang chủ tại địa chỉ gốc. */}
         <Route path="/NapDuLieu" element={<NapDuLieu />} />{/* Mở trang xử lý PDF. */}
+        <Route path="/vtdbhandle" element={<VtDbHandle />} />{/* Chọn trang cần bỏ qua trước khi chạy pipeline. */}
         <Route path="/chat" element={<Chat />} />{/* Mở lịch sử và biểu mẫu chat. */}
         <Route path="*" element={<Home />} />{/* Áp dụng chặn cả khi địa chỉ không khớp. */}
       </Route>{/* Kết thúc các tuyến riêng tư. */}

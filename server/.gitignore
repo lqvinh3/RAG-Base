@@ -9,3 +9,7 @@ __pycache__/
 prompt.md
 
 vinh-test-dont-care
+.env
+/key2.json
+/create_vector_db_process/
+/ChromaDB/

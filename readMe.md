@@ -1,6 +1,8 @@
 không chỉnh sửa file này :
+
 Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass  
 
+dev luu y : có folder vinh-test-dont-care nằm ở máy local của dev
 
 
 ===== run client react typeScript

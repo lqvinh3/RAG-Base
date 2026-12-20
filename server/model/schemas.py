@@ -51,3 +51,20 @@ class FileUploadRead(BaseModel):  # Phản hồi cho danh sách và tệp vừa 
     dung_luong: int  # Dung lượng thực tế tính bằng byte.
     creteAt: str  # Thời điểm lưu để hiển thị dưới thông tin tệp.
     updateAt: str  # Thời điểm sửa thông tin gần nhất.
+
+
+class CreateVectorDb(BaseModel):
+    """Tên tệp và số trang gốc mà người dùng đã đánh dấu X."""
+    fileName: str = Field(min_length=5, max_length=255)
+    excludedPages: list[Annotated[int, Field(strict=True, ge=1)]]
+
+
+class VectorDbJob(BaseModel):
+    """Tiến độ xử lý được trả về cho đúng người sở hữu PDF."""
+    fileId: int
+    status: Literal["queued", "running", "paused", "completed", "failed"]
+    completedStep: int
+    percent: int
+    message: str
+    savedChunks: int | None = None
+    totalChunks: int | None = None

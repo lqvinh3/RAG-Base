@@ -19,7 +19,7 @@ Mở [http://127.0.0.1:8000](http://127.0.0.1:8000). Khi chưa đăng nhập, �
 
 ## Sửa giao diện với Vite
 
-Mở PowerShell thứ hai tại `src/client` và chạy `npm run dev`, sau đó mở [http://127.0.0.1:5173](http://127.0.0.1:5173). Vite chuyển API sang cổng FastAPI 8000 theo mặc định. Nếu chạy FastAPI ở cổng khác, đặt `CHAT_API_TARGET` trong `client/.env.local` theo đúng địa chỉ và chạy lại Vite. Cấu hình cục bộ hiện tại dùng cổng 8001 vì cổng 8000 còn một tiến trình cũ.
+Mở PowerShell thứ hai tại `src/client` và chạy `npm run dev`, sau đó mở [http://127.0.0.1:5173](http://127.0.0.1:5173). Vite chuyển API sang cổng FastAPI 8000 theo mặc định. Nếu chạy FastAPI ở cổng khác, đặt `CHAT_API_TARGET` trong `client/.env.local` theo đúng địa chỉ và chạy lại Vite.
 
 ## Sử dụng
 

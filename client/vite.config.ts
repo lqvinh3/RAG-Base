@@ -1,6 +1,35 @@
+import { readFileSync } from 'node:fs' // Đưa bộ giải mã PDF.js đi cùng ứng dụng.
 import react from '@vitejs/plugin-react' // Nạp plugin React và hỗ trợ tải lại nhanh.
 import { defineConfig, loadEnv } from 'vite' // Đọc cấu hình backend của từng máy.
 import type { Plugin } from 'vite' // Dùng kiểu của phần xử lý HTML.
+
+// PDF.js nạp các bộ giải mã động theo tên gốc, nên giữ cùng đường dẫn cho dev và build.
+function pdfImageDecoders(): Plugin {
+  const prefix = '/assets/pdf-decoders/'
+  const files = new Set([
+    'openjpeg_nowasm_fallback.js', 'jbig2_nowasm_fallback.js',
+    'LICENSE_OPENJPEG', 'LICENSE_PDFJS_OPENJPEG', 'LICENSE_JBIG2', 'LICENSE_PDFJS_JBIG2',
+  ])
+  const source = new URL('./node_modules/pdfjs-dist/wasm/', import.meta.url)
+  const read = (name: string) => readFileSync(new URL(name, source))
+
+  return {
+    name: 'pdf-image-decoders',
+    configureServer(server) {
+      server.middlewares.use((request, response, next) => {
+        const path = request.url?.split('?')[0]
+        if (!path?.startsWith(prefix)) return next()
+        const name = path.slice(prefix.length)
+        if (!files.has(name)) return next()
+        response.setHeader('Content-Type', name.endsWith('.js') ? 'text/javascript' : 'text/plain')
+        response.end(read(name))
+      })
+    },
+    generateBundle() {
+      for (const name of files) this.emitFile({ type: 'asset', fileName: prefix.slice(1) + name, source: read(name) })
+    },
+  }
+}
 
 const identifyGeneratedHtml: Plugin = { // Bổ sung __id cho thẻ do Vite tạo trong index.html.
   name: 'vite-plugin-semantic-html-ids', // Đặt tên theo chức năng bổ sung mã HTML.
@@ -40,5 +69,5 @@ export default defineConfig(({ mode }) => { // Đọc cấu hình theo chế đ�
       'Referrer-Policy': 'no-referrer', // Không chuyển URL nguồn sang trang khác.
     }, // Kết thúc cấu hình header.
   } // Kết thúc cấu hình máy chủ cục bộ.
-  return { plugins: [react(), identifyGeneratedHtml], server: localServer, preview: localServer } // Dùng React cho npm run dev và npm run preview.
+  return { plugins: [react(), identifyGeneratedHtml, pdfImageDecoders()], server: localServer, preview: localServer } // Dùng React cho npm run dev và npm run preview.
 }) // Xuất cấu hình cho Vite.

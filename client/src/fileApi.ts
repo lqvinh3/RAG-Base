@@ -10,6 +10,31 @@ export type SavedPdf = { // Thông tin PDF được xác nhận đã lưu trong 
   updateAt: string // Thời điểm cập nhật thông tin.
 } // Kết thúc kiểu dữ liệu PDF đã lưu.
 
+// Tiến độ từng PDF được trả về từ hàng chờ của máy chủ.
+export type VectorDbJob = {
+  fileId: number
+  status: 'queued' | 'running' | 'paused' | 'completed' | 'failed'
+  completedStep: number
+  percent: number
+  message: string
+  savedChunks?: number | null
+  totalChunks?: number | null
+}
+
+// Gửi tên PDF và số trang đã đánh dấu theo thứ tự gốc.
+export function startVectorDb(file: SavedPdf, excludedPages: number[], token: string, signal: AbortSignal) {
+  return api<VectorDbJob>('/files/' + file.id + '/vector-db', {
+    method: 'POST',
+    body: JSON.stringify({ fileName: file.fileName + file.extention, excludedPages }),
+    signal,
+  }, token)
+}
+
+// Tiếp tục bằng các file đã lưu mà không phải gửi lại danh sách trang.
+export function resumeVectorDb(fileId: number, token: string, signal: AbortSignal) {
+  return api<VectorDbJob>('/files/' + fileId + '/vector-db/resume', { method: 'POST', signal }, token)
+}
+
 // Gửi PDF và đo tiến độ dựa trên byte đã chuyển tới máy chủ.
 export function savePdf(file: File, token: string, onProgress: (percent: number) => void, signal: AbortSignal): Promise<SavedPdf> { // Dùng XHR cho sự kiện tiến độ tải lên.
   signal.throwIfAborted() // Dừng trước khi khởi tạo nếu trang đã hủy lượt tải.
@@ -44,13 +69,13 @@ export function savePdf(file: File, token: string, onProgress: (percent: number)
 
 // Tải PDF riêng tư bằng access token của người sở hữu.
 export async function fetchSavedPdf(id: number, token: string, signal: AbortSignal): Promise<Blob> { // Nhận nội dung PDF để mở trong trình xem.
-  const response = await fetch('/api/files/' + id + '/content', { signal, headers: { Authorization: 'Bearer ' + token } }) // Hủy yêu cầu khi đăng xuất và giữ token ngoài URL.
+  const response = await fetch('/api/files/' + id + '/content', { signal, headers: { Authorization: 'Bearer ' + token } })
   if (!response.ok) { // Đọc lỗi thay vì mở phản hồi JSON như PDF.
     const error = await response.json().catch(() => null) // Chỉ dùng thông báo lỗi nếu có JSON.
     throw new ApiError(error?.detail ?? 'Không mở được tệp PDF.', response.status) // Giữ mã HTTP cho xử lý phiên.
   } // Kết thúc xử lý lỗi.
-  return response.blob() // Đọc đúng dữ liệu PDF máy chủ đã lưu.
-} // Kết thúc tải PDF để xem.
+  return response.blob()
+}
 
 // Yêu cầu máy chủ xóa PDF theo ID trong danh sách của người dùng.
 export async function deleteSavedPdf(id: number, token: string, signal: AbortSignal): Promise<void> { // Chờ xác nhận để cập nhật danh sách.

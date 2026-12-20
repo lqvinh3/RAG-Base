@@ -195,6 +195,81 @@ h1 { font-size: clamp(1.55rem, 4vw, 2rem); letter-spacing: -0.035em; } /* Giữ 
 .pdf-success { color: var(--accent); font-size: 0.93rem; } /* Dùng màu xanh cho thông báo tải thành công. */
 .upload-status { display: grid; gap: 0.35rem; } /* Ghép thanh tiến độ và dòng trạng thái máy chủ. */
 .upload-progress { width: 100%; height: 0.75rem; accent-color: var(--action); } /* Dùng thanh tiến độ xanh của giao diện. */
+.vector-db-progress { width: 100%; min-width: 0; text-align: center; } /* Cho tiến độ chiếm hết hàng bên trong thẻ PDF. */
+.vector-db-progress progress {
+  display: block;
+  width: 100%;
+  height: 0.7rem;
+  accent-color: #67ed94;
+}
+.vector-db-progress p { margin: 0.25rem 0 0; } /* Đặt phần trăm và thông báo bên dưới thanh. */
+.vector-db-percent { color: #8df1ad; font-weight: 700; font-variant-numeric: tabular-nums; }
+
+/* Trang chọn các trang PDF được xử lý. */
+.vtdb-handle { display: grid; gap: 1.35rem; min-width: 0; }
+.vtdb-header { display: flex; align-items: start; justify-content: space-between; flex-wrap: wrap; gap: 0.75rem; }
+.vtdb-header h1 { margin: 0 0 0.4rem; overflow-wrap: anywhere; }
+.vtdb-header p { margin: 0; }
+.vtdb-pages {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 8.8rem), 1fr));
+  align-items: start;
+  gap: 1rem;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.vtdb-page-item { position: relative; min-width: 0; }
+.vtdb-thumbnail.button {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.6rem;
+  width: 100%;
+  padding: 0.6rem;
+  color: var(--text);
+  background: var(--surface-inset);
+  border: 1px solid var(--border);
+  border-radius: 0.65rem;
+}
+.vtdb-thumbnail.button[aria-pressed="true"] { border-color: #ff7d85; }
+.vtdb-thumbnail-preview {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 100%;
+  aspect-ratio: 3 / 4;
+  background: #202823;
+  overflow: hidden;
+}
+.vtdb-page-image { display: grid; place-items: center; min-width: 0; min-height: 0; }
+.vtdb-thumbnail-preview .vtdb-page-image { width: 100%; height: 100%; }
+.vtdb-thumbnail-preview img { display: block; width: 100%; height: 100%; object-fit: contain; }
+.vtdb-image-status { padding: 0.3rem; color: var(--muted); font-size: 0.8rem; text-align: center; }
+.vtdb-zoom-button.button { position: absolute; top: 0.8rem; right: 0.8rem; width: 2rem; padding: 0; }
+.vtdb-zoom-icon { position: relative; width: 0.68rem; height: 0.68rem; border: 2px solid currentColor; border-radius: 50%; transform: translate(-1px, -1px); }
+.vtdb-zoom-icon::after { content: ''; position: absolute; left: 100%; top: 100%; width: 0.36rem; height: 2px; background: currentColor; transform: rotate(45deg); transform-origin: left center; }
+.vtdb-thumbnail-cross { position: absolute; inset: 0; pointer-events: none; }
+.vtdb-thumbnail-cross::before,
+.vtdb-thumbnail-cross::after { content: ''; position: absolute; inset: 8% auto; left: 50%; width: 4px; border-radius: 2px; background: #ff444e; transform: rotate(31deg); }
+.vtdb-thumbnail-cross::after { transform: rotate(-31deg); }
+.vtdb-actions { display: grid; justify-items: center; gap: 0.5rem; padding: 1rem 0; text-align: center; }
+.vtdb-actions p { margin: 0; }
+.vtdb-page-dialog {
+  box-sizing: border-box;
+  width: min(74rem, calc(100% - 2rem));
+  max-height: calc(100dvh - 2rem);
+  padding: 0.85rem;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 0.8rem;
+  overflow: auto;
+}
+.vtdb-page-dialog::backdrop { background: #000b; }
+.vtdb-page-dialog-header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 0.7rem; }
+.vtdb-page-dialog-header h2 { margin: 0; font-size: 1rem; }
+.vtdb-page-dialog .vtdb-page-image { min-height: min(48dvh, 22rem); background: var(--surface-inset); }
+.vtdb-page-dialog img { display: block; max-width: 100%; max-height: calc(100dvh - 7rem); object-fit: contain; }
 
 @media (max-width: 60rem) { /* Giữ đủ không gian cho hai vùng trên cửa sổ hẹp. */
   .pdf-page { grid-template-columns: minmax(0, 1fr); } /* Xếp thư viện và vùng nạp theo chiều dọc. */

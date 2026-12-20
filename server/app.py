@@ -76,7 +76,7 @@ app.add_middleware(TrustedHostMiddleware, allowed_hosts=LOCAL_HOSTS)  # Từ ch�
 app.add_middleware(  # Thêm các header bảo mật tương đương những phần cần dùng của Helmet.
     SecureASGIMiddleware,  # Áp dụng header cho cả API và giao diện đã build.
     secure=Secure(  # Tạo chính sách vừa đủ cho tài nguyên phục vụ cùng địa chỉ.
-        csp=ContentSecurityPolicy().default_src("'self'").base_uri("'none'").frame_ancestors("'none'").object_src("'none'").form_action("'self'"),  # Giới hạn tài nguyên và không cho trang khác nhúng ứng dụng.
+        csp=ContentSecurityPolicy().default_src("'self'").img_src("'self'", "blob:").base_uri("'none'").frame_ancestors("'none'").object_src("'none'").form_action("'self'"),  # Hiển thị PNG do trình duyệt tạo từ PDF.
         referrer=ReferrerPolicy().no_referrer(),  # Không chuyển địa chỉ trang trong referrer.
         xcto=XContentTypeOptions(),  # Không cho trình duyệt tự đoán kiểu tệp.
         xfo=XFrameOptions().deny(),  # Chặn nhúng trang trong iframe.
@@ -168,6 +168,7 @@ if (client_dist / "index.html").is_file():  # Chỉ phục vụ tệp tĩnh sau 
     # Phục vụ điểm vào React khi mở trực tiếp hoặc tải lại một trang con.
     @app.get("/signin", include_in_schema=False)  # Cho phép mở trực tiếp và tải lại trang đăng nhập.
     @app.get("/NapDuLieu", include_in_schema=False)  # Định tuyến vào trang Nạp Dữ liệu.
+    @app.get("/vtdbhandle", include_in_schema=False)  # Mở trang chọn các trang cần xử lý vector.
     @app.get("/chat", include_in_schema=False)  # Định tuyến vào trang Chat.
     def client_page() -> FileResponse:  # Trả cùng HTML để React chọn đúng màn hình.
         return FileResponse(client_dist / "index.html", headers={"Cache-Control": "no-cache"})  # Kiểm tra bản HTML mới mỗi lần tải lại.

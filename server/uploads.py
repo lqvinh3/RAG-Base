@@ -14,8 +14,11 @@ from sqlalchemy.exc import SQLAlchemyError  # Xử lý lỗi giao dịch SQLite.
 from sqlalchemy.orm import Session  # Khai báo kiểu phiên SQLite.
 
 from auth import AuthenticatedUser, DbSession  # Lấy chủ sở hữu từ JWT hợp lệ.
+from create_vector_db_handle.create_vector_db_handle import (
+    completed_vector_step, forget_vector_job, is_vector_job_active, list_vector_jobs, queue_vector_job, vector_jobs_lock,
+)
 from database import SERVER_DIR  # Xác định thư mục lưu tệp.
-from model.schemas import FileUploadRead  # Chỉ trả metadata mà giao diện cần.
+from model.schemas import CreateVectorDb, FileUploadRead, VectorDbJob  # Chỉ trả dữ liệu mà giao diện cần.
 from model.timestamps import format_stamp  # Dùng cùng định dạng thời gian với SQLite.
 from ORM.ORM_fileUpload import FileUpload  # Ánh xạ bảng fileUpload.
 
@@ -113,27 +116,102 @@ def list_uploads(user: AuthenticatedUser, db: DbSession) -> list[FileUpload]:  #
     return list(db.scalars(query))  # Trả các bản ghi do tài khoản này tải lên.
 
 
-# Gửi nội dung của một PDF riêng tư sau khi kiểm tra quyền sở hữu.
-@router.get("/{file_id}/content", response_class=FileResponse)  # Khai báo API mở PDF đã lưu.
-def view_upload(file_id: int, user: AuthenticatedUser, db: DbSession) -> FileResponse:  # Lấy tài khoản từ Bearer token.
-    record = db.scalar(select(FileUpload).where(FileUpload.id == file_id, FileUpload.userID == user.id))  # Giới hạn truy vấn theo tài khoản.
+def owned_upload(file_id: int, user_id: int, db: Session) -> FileUpload:
+    """Đọc PDF thuộc tài khoản hiện tại và dùng cùng lỗi cho các tệp khác."""
+    record = db.scalar(select(FileUpload).where(FileUpload.id == file_id, FileUpload.userID == user_id))
     if record is None:  # Dùng cùng phản hồi cho tệp không tồn tại và tệp của người khác.
         raise HTTPException(404, "Không tìm thấy tệp PDF.")  # Không tiết lộ tệp của tài khoản khác.
-    root = UPLOAD_DIR.resolve()  # Xác định thư mục PDF theo đường dẫn tuyệt đối.
+    return record
+
+
+def upload_path(record: FileUpload) -> Path:
+    """Lấy đường dẫn gốc từ bản ghi đã xác minh trên server."""
+    root = UPLOAD_DIR.resolve()
     path = (root / record.fileNameStore).resolve()  # Tìm tệp bằng tên do máy chủ sinh.
     if path.parent != root or not path.is_file():  # Chỉ phục vụ tệp vẫn nằm trong thư mục đã định.
         raise HTTPException(404, "Không tìm thấy tệp PDF trên máy chủ.")  # Báo tệp đã bị di chuyển hoặc thất lạc.
-    return FileResponse(path, media_type=PDF_TYPE, filename=record.fileName + record.extention, content_disposition_type="inline")  # Trả PDF để trình xem mở trực tiếp.
+    return path
+
+
+@router.get("/vector-db", response_model=list[VectorDbJob])
+def vector_db_status(user: AuthenticatedUser, db: DbSession) -> list[VectorDbJob]:
+    """Đọc tiến độ xử lý của tài khoản cho thư viện PDF."""
+    files = db.execute(select(FileUpload.id, FileUpload.fileNameStore).where(FileUpload.userID == user.id)).tuples().all()
+    return list_vector_jobs(user.id, files)
+
+
+@router.get("/{file_id}", response_model=FileUploadRead)
+def upload_details(file_id: int, user: AuthenticatedUser, db: DbSession) -> FileUpload:
+    """Lấy tên và số trang cho màn hình chọn trang PDF."""
+    return owned_upload(file_id, user.id, db)
+
+
+@router.post("/{file_id}/vector-db", status_code=202, response_model=VectorDbJob)
+def start_vector_db(file_id: int, data: CreateVectorDb, user: AuthenticatedUser, db: DbSession) -> VectorDbJob:
+    """Xác minh PDF và các trang bị loại trước khi đưa vào hàng chờ."""
+    record = owned_upload(file_id, user.id, db)
+    file_name = record.fileName + record.extention
+    if data.fileName != file_name:
+        raise HTTPException(409, "Tên tệp gửi lên không khớp với PDF đã lưu.")
+
+    excluded = set(data.excludedPages)
+    if any(page > record.pages for page in excluded):
+        raise HTTPException(422, "Số trang cần bỏ qua vượt quá số trang của PDF.")
+    if len(excluded) == record.pages:
+        raise HTTPException(422, "Hãy giữ ít nhất một trang để xử lý.")
+
+    return _queue_owned_pdf(record, excluded)
+
+
+@router.post("/{file_id}/vector-db/resume", status_code=202, response_model=VectorDbJob)
+def resume_vector_db(file_id: int, user: AuthenticatedUser, db: DbSession) -> VectorDbJob:
+    """Tiếp tục từ các file đã lưu của PDF thuộc tài khoản hiện tại."""
+    return _queue_owned_pdf(owned_upload(file_id, user.id, db), None)
+
+
+def _queue_owned_pdf(record: FileUpload, excluded: set[int] | None) -> VectorDbJob:
+    """Gắn PDF đã xác minh với công việc chạy nền."""
+    # Dùng đường dẫn từ bản ghi đã kiểm tra quyền thay cho tên Client gửi.
+    try:
+        job = queue_vector_job(record.userID, record.id, upload_path(record), record.fileName + record.extention, excluded)
+    except FileNotFoundError:
+        raise HTTPException(404, "Không tìm thấy tệp PDF trên máy chủ.") from None
+    except ValueError as error:
+        raise HTTPException(409, str(error)) from None
+    if job is None:
+        raise HTTPException(409, "PDF này đang được xử lý.")
+    return job
+
+
+@router.get("/{file_id}/content", response_class=FileResponse)
+def view_upload(file_id: int, user: AuthenticatedUser, db: DbSession) -> FileResponse:
+    """Cung cấp PDF gốc để trình duyệt mở tệp hoặc tự dựng ảnh."""
+    record = owned_upload(file_id, user.id, db)
+    return FileResponse(upload_path(record), media_type=PDF_TYPE, filename=record.fileName + record.extention, content_disposition_type="inline")
 
 
 # Xóa bản ghi của chủ sở hữu và đưa PDF ra khỏi nơi lưu sau khi xác nhận giao dịch.
 @router.delete("/{file_id}", status_code=204, response_class=Response)  # Trả phản hồi rỗng khi xóa thành công.
 def delete_upload(file_id: int, user: AuthenticatedUser, db: DbSession) -> Response:  # Chỉ nhận ID PDF từ trình duyệt.
+    # Giữ cùng khóa với hàng chờ để PDF đang được xử lý không bị xóa.
+    with vector_jobs_lock:
+        if is_vector_job_active(user.id, file_id):
+            raise HTTPException(409, "Hãy chờ xử lý vector xong rồi xóa PDF.")
+        stored_name = db.scalar(select(FileUpload.fileNameStore).where(FileUpload.id == file_id, FileUpload.userID == user.id))
+        if stored_name is not None and completed_vector_step(stored_name):
+            raise HTTPException(409, "PDF đã có kết quả Step 01 và được giữ để tiếp tục xử lý.")
+        response = delete_owned_upload(file_id, user.id, db)
+        forget_vector_job(user.id, file_id)
+        return response
+
+
+def delete_owned_upload(file_id: int, user_id: int, db: Session) -> Response:
+    """Xóa PDF và khôi phục tệp nếu giao dịch không thành công."""
     root = UPLOAD_DIR.resolve()  # Xác định thư mục PDF trước khi thao tác trên đĩa.
-    staged = root / f".delete-{user.id}-{file_id}.tmp"  # Dùng cùng tên tạm nếu chủ sở hữu cần thử lại.
+    staged = root / f".delete-{user_id}-{file_id}.tmp"  # Dùng cùng tên tạm nếu chủ sở hữu cần thử lại.
     restore_target = None  # Giữ tên gốc nếu cần phục hồi PDF khi ghi SQLite thất bại.
     try:  # Giữ giao dịch mở trong lúc đưa tệp khỏi tên chính thức.
-        command = delete(FileUpload).where(FileUpload.id == file_id, FileUpload.userID == user.id)  # Khóa ghi SQLite và lọc theo chủ sở hữu.
+        command = delete(FileUpload).where(FileUpload.id == file_id, FileUpload.userID == user_id)  # Khóa ghi SQLite và lọc theo chủ sở hữu.
         stored_name = db.execute(command.returning(FileUpload.fileNameStore)).scalar_one_or_none()  # Lấy tên trên đĩa từ chính bản ghi bị xóa.
         if stored_name is None and not staged.is_file():  # Chỉ thử dọn tệp tạm gắn với đúng tài khoản.
             raise HTTPException(404, "Không tìm thấy tệp PDF.")  # Giữ riêng tư thông tin của tài khoản khác.
@@ -141,7 +219,7 @@ def delete_upload(file_id: int, user: AuthenticatedUser, db: DbSession) -> Respo
             raise OSError("Đường dẫn tạm của PDF không hợp lệ.")  # Dừng nếu đường dẫn trỏ sai loại tệp.
         if stored_name is not None:  # Lượt xóa này có bản ghi PDF trong SQLite.
             name = STORED_PDF_NAME.fullmatch(stored_name)  # Kiểm tra tên có đúng định dạng lưu trên máy chủ.
-            if name is None or name[1] != str(user.id):  # Đối chiếu userID trong tên với tài khoản đăng nhập.
+            if name is None or name[1] != str(user_id):  # Đối chiếu userID trong tên với tài khoản đăng nhập.
                 raise HTTPException(409, "Tên tệp trên máy chủ không khớp với tài khoản của bạn.")  # Dừng trước khi đụng tới tệp trên đĩa.
             target = root / stored_name  # Mở đúng đường dẫn từ bản ghi đã kiểm tra.
             if target.parent != root or target.is_symlink() or target.is_dir():  # Giới hạn thao tác trong thư mục PDF.

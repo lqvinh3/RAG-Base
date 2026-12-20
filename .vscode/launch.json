@@ -1,0 +1,37 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "FastAPI: Debug từ gốc (8000)",
+      "type": "debugpy",
+      "request": "launch",
+      "module": "uvicorn",
+      "python": "${workspaceFolder}/server/myven/Scripts/python.exe",
+      "cwd": "${workspaceFolder}",
+      "args": [
+        "app:app",
+        "--app-dir", "${workspaceFolder}/server",
+        "--host", "127.0.0.1",
+        "--port", "8000",
+        "--no-proxy-headers",
+        "--no-server-header"
+      ],
+      "console": "integratedTerminal",
+      "env": {
+        "PYTHONUTF8": "1"
+      }
+    },
+    {
+      "name": "Python: Chạy file đang mở",
+      "type": "debugpy",
+      "request": "launch",
+      "program": "${file}",
+      "python": "${workspaceFolder}/server/myven/Scripts/python.exe",
+      "cwd": "${fileDirname}",
+      "console": "integratedTerminal",
+      "env": {
+        "PYTHONUTF8": "1"
+      }
+    }
+  ]
+}
