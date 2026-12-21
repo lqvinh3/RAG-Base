@@ -1,9 +1,11 @@
 from collections.abc import AsyncIterator  # Khai báo kiểu cho vòng đời FastAPI.
 from contextlib import asynccontextmanager  # Chuẩn bị cơ sở dữ liệu khi ứng dụng khởi động.
+from logging import getLogger  # Ghi lỗi dịch vụ RAG trên server.
 from mimetypes import add_type  # Khai báo kiểu JavaScript module cho worker PDF.
 from sqlite3 import SQLITE_CONSTRAINT_UNIQUE  # Phân biệt lỗi trùng số điện thoại với lỗi SQLite khác.
 from typing import Annotated  # Khai báo tham số xác thực và cookie.
 
+from chromadb.errors import ChromaError  # Nhận lỗi tra cứu kho PDF.
 from fastapi import Cookie, FastAPI, HTTPException, Request, Response  # Nhập các cấu phần của API.
 from fastapi.exception_handlers import http_exception_handler  # Giữ phản hồi chuẩn cho các lỗi HTTP.
 from fastapi.exceptions import RequestValidationError  # Xử lý lỗi nhập liệu mà không trả dữ liệu nhạy cảm.
@@ -13,6 +15,7 @@ from fastapi.staticfiles import StaticFiles  # Phục vụ bản React đã đó
 from limits import RateLimitItemPerMinute  # Khai báo số yêu cầu tối đa mỗi phút.
 from limits.storage import MemoryStorage  # Lưu bộ đếm trong tiến trình FastAPI.
 from limits.strategies import FixedWindowRateLimiter  # Áp dụng giới hạn theo cửa sổ thời gian.
+from openai import APIError  # Nhận lỗi OpenRouter qua LangChain.
 from secure import Secure  # Chuẩn bị các header bảo mật HTTP cho FastAPI.
 from secure.headers import ContentSecurityPolicy, ReferrerPolicy, XContentTypeOptions, XFrameOptions  # Chọn chính sách cho website cục bộ.
 from secure.middleware import SecureASGIMiddleware  # Áp dụng các header cho phản hồi API và trang web.
@@ -23,12 +26,14 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware  # Kiểm tra
 
 from auth import COOKIE_PATH, REFRESH_COOKIE, AuthenticatedUser, DbSession  # Dùng cấu hình cookie và phiên SQLite.
 from auth import access_session, dummy_hash, password_hasher, revoke_session, start_session, verified_session  # Dùng luồng xác thực và thu hồi JWT.
+from chat_with_rag_handle.chat_handle import chat_handle  # Chạy luồng tìm tài liệu và lưu chat.
 from database import SERVER_DIR, engine, initialize_database  # Khởi tạo dữ liệu và quản lý kết nối.
 from model.schemas import ChatInput, ChatMessage, Credentials, Registration, SessionToken  # Dùng các lớp dữ liệu API.
 from ORM.ORM_chat import Chat  # Nhập thực thể bảng chat.
 from ORM.ORM_user import User  # Nhập thực thể bảng user.
 from uploads import router as uploads_router  # Đăng ký các API lưu, liệt kê và mở PDF.
 
+logger = getLogger(__name__)  # Giữ lỗi xử lý chat trong nhật ký server.
 LOCAL_HOSTS = ("127.0.0.1", "localhost")  # Chỉ chấp nhận tên miền vòng lặp cục bộ.
 ORIGINS = [f"http://{host}:{port}" for host in LOCAL_HOSTS for port in (5173, 8000)]  # Cho phép địa chỉ dev và bản build.
 AUTH_PATHS = {"/api/auth/register", "/api/auth/login"}  # Tách nhóm cần giới hạn chặt hơn.
@@ -149,14 +154,15 @@ def chat_history(user: AuthenticatedUser, db: DbSession) -> list[Chat]:  # Chỉ
     return list(reversed(db.scalars(statement).all()))  # Trả tin nhắn từ cũ đến mới để hiển thị.
 
 
-# Ghi tin nhắn người dùng và câu trả lời mô phỏng trong một giao dịch.
-@app.post("/api/chat", response_model=list[ChatMessage], status_code=201)  # Khai báo API gửi tin nhắn.
-def send_chat(data: ChatInput, user: AuthenticatedUser, db: DbSession) -> list[Chat]:  # Lấy người gửi từ token, không từ nội dung yêu cầu.
-    message = Chat(user_id=user.id, role="user", text_chat=data.text_chat)  # Tạo bản ghi của người dùng.
-    reply = Chat(user_id=user.id, role="a.i", text_chat=f"Mình đã nhận được: {data.text_chat}")  # Tạo phản hồi mô phỏng tại máy.
-    db.add_all([message, reply])  # Lưu cả cặp trong cùng một giao dịch.
-    db.commit()  # Ghi đồng thời hai tin nhắn vào SQLite.
-    return [message, reply]  # Trả hai bản ghi kèm ID tự tăng để giao diện cập nhật.
+# Tra cứu PDF của tài khoản và lưu cặp tin nhắn vào SQLite.
+@app.post("/api/chat", response_model=list[ChatMessage], status_code=201)
+def send_chat(data: ChatInput, user: AuthenticatedUser, db: DbSession) -> list[Chat]:
+    # Giữ thông tin cấu hình và nội dung PDF trong server khi xử lý lỗi.
+    try:
+        return chat_handle(data.text_chat, user.id, db)
+    except (APIError, ChromaError, OSError, ValueError) as error:
+        logger.error("Không thể tạo câu trả lời RAG (%s).", type(error).__name__)
+        raise HTTPException(502, "Chưa thể tạo câu trả lời từ tài liệu. Vui lòng thử lại.") from None
 
 
 app.include_router(uploads_router)  # Ưu tiên các tuyến PDF trước khi phục vụ bản build React.

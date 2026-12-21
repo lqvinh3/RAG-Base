@@ -86,8 +86,8 @@ EVALUATION_FORMAT = {
 }
 
 
-def openrouter_client(model_field: str = "modelReadImage", *, timeout_ms: int = 300_000) -> tuple[OpenRouter, str]:
-    """Tạo client OpenRouter với model được chọn trong key2.json."""
+def read_openrouter_settings(model_field: str) -> tuple[str, str, str]:
+    """Đọc địa chỉ, khóa API và model từ key2.json."""
     config = json.loads(CONFIG_PATH.read_text(encoding="utf-8-sig"))
 
     # Đọc cấu hình theo từng model và báo rõ khi thiếu trường bắt buộc.
@@ -100,6 +100,12 @@ def openrouter_client(model_field: str = "modelReadImage", *, timeout_ms: int = 
     if not base_url or not model or not api_key:
         raise ValueError(f"Kiểm tra baseUrl, {model_field} và API key trong key2.json.")
 
+    return base_url, api_key, model
+
+
+def openrouter_client(model_field: str = "modelReadImage", *, timeout_ms: int = 300_000) -> tuple[OpenRouter, str]:
+    """Tạo client OpenRouter với model được chọn trong key2.json."""
+    base_url, api_key, model = read_openrouter_settings(model_field)
     return OpenRouter(server_url=base_url, api_key=api_key, timeout_ms=timeout_ms), model
 
 

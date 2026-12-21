@@ -3,6 +3,7 @@ import type { FormEvent, KeyboardEvent } from 'react' // Khai báo sự kiện b
 import { api, errorMessage } from './api' // Gọi API lịch sử và gửi tin nhắn.
 import type { Message } from './api' // Dùng kiểu dữ liệu tin nhắn do FastAPI trả.
 import Button from './components/Button' // Dùng nút chung khi gửi tin nhắn.
+import ChatAnswer from './components/ChatAnswer' // Hiển thị nội dung và nguồn PDF theo nhóm.
 import TextArea from './components/TextArea' // Dùng ô nhập nhiều dòng chung.
 import { useSession } from './sessionContext' // Dùng phiên đăng nhập giống các trang khác.
 
@@ -79,8 +80,10 @@ export default function Chat() { // Router chỉ dựng trang này sau khi xác 
           // Chọn kiểu bong bóng dựa trên vai trò của tin nhắn.
           (message) => ( // Tạo một nhóm nội dung theo ID.
             <article __id={'chat-message-' + message.id} className={message.role === 'user' ? 'bubble mine' : 'bubble'} key={message.id}>{/* Giữ khóa React theo ID tin nhắn. */}
-              <strong __id={'chat-message-author-' + message.id}>{message.role === 'user' ? 'Bạn' : 'Trợ lý mô phỏng'}</strong>{/* Ghi người gửi tin nhắn. */}
-              <p __id={'chat-message-text-' + message.id}>{message.text_chat}</p>{/* Hiển thị nội dung dưới dạng văn bản thuần. */}
+              <strong __id={'chat-message-author-' + message.id}>{message.role === 'user' ? 'Bạn' : 'Trợ lý'}</strong>{/* Ghi người gửi tin nhắn. */}
+              {message.role === 'user'
+                ? <p __id={'chat-message-text-' + message.id}>{message.text_chat}</p>
+                : <ChatAnswer messageId={message.id} text={message.text_chat} />}{/* Gom nguồn cho câu trả lời của trợ lý. */}
             </article> // Kết thúc một bong bóng.
           ), // Kết thúc hàm tạo tin nhắn.
         )}{/* Kết thúc các tin nhắn. */}

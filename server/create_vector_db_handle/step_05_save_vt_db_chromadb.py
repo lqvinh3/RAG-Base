@@ -7,6 +7,7 @@ from math import isfinite
 from pathlib import Path
 
 import chromadb
+from chromadb import Collection
 from chromadb.config import Settings
 from openrouter import OpenRouter
 from openrouter.errors import OpenRouterError, ResponseValidationError
@@ -18,6 +19,27 @@ from .step_02_DanhGia_Evaluate_EachPagePDF import openrouter_client
 CHROMA_DIR = Path(__file__).resolve().parent.parent / "ChromaDB"
 MAX_EMBEDDING_REQUESTS = 20
 SAVED_FLAG = "isFinishSaveVtDB"
+HIERARCHY_TEXT_VERSION = 2
+
+
+def vector_collection_name(file_key: str) -> str:
+    """Dùng tên lưu của PDF để tạo tên collection ổn định."""
+    return "pdf_" + sha256(file_key.encode("utf-8")).hexdigest()[:32]
+
+
+def open_chroma_store() -> chromadb.ClientAPI:
+    """Mở ChromaDB dùng chung cho bước lưu và tra cứu PDF."""
+    return chromadb.PersistentClient(path=str(CHROMA_DIR), settings=Settings(anonymized_telemetry=False))
+
+
+def chroma_sqlite_path() -> Path:
+    """Trả đường dẫn SQLite của ChromaDB đang dùng."""
+    return CHROMA_DIR / "chroma.sqlite3"
+
+
+def chroma_store_exists() -> bool:
+    """Kiểm tra kho vector đã được tạo trên đĩa."""
+    return chroma_sqlite_path().is_file()
 
 
 def _read_vector_report(source: Path) -> tuple[dict, list[dict]]:
@@ -32,7 +54,7 @@ def _read_vector_report(source: Path) -> tuple[dict, list[dict]]:
 def read_vector_progress(source: Path) -> tuple[int, int]:
     """Đếm số chunk đã lưu bền vững và tổng số chunk để báo tiến độ."""
     _, rows = _read_vector_report(source)
-    saved = sum(row.get(SAVED_FLAG) is True for row in rows) if (CHROMA_DIR / "chroma.sqlite3").is_file() else 0
+    saved = sum(row.get(SAVED_FLAG) is True for row in rows) if chroma_store_exists() else 0
     return saved, len(rows)
 
 
@@ -53,13 +75,73 @@ async def _embed_chunk(client: OpenRouter, model: str, row: dict) -> list[float]
     return embedding
 
 
+def _normalize_hierarchy(value: object) -> dict | None:
+    """Bỏ một cặp ngoặc vuông bọc ngoài, giữ các ngoặc nằm trong tiêu đề."""
+    if isinstance(value, str) and value.lstrip().startswith("{"):
+        try:
+            value = json.loads(value)
+        except json.JSONDecodeError:
+            # Hỗ trợ chunk cũ lưu hierarchy dưới dạng chuỗi thường.
+            pass
+    hierarchy = value if isinstance(value, dict) else {"text": value}
+    text = hierarchy.get("text")
+    if not isinstance(text, str):
+        return None
+
+    text = text.strip()
+    if text.startswith("[") and text.endswith("]"):
+        text = text[1:-1].strip()
+    return {**hierarchy, "text": text}
+
+
+def read_hierarchy_text(value: object) -> str | None:
+    """Đọc giá trị dùng để tìm chuỗi con trong ChromaDB."""
+    hierarchy = _normalize_hierarchy(value)
+    return hierarchy["text"] if hierarchy is not None else None
+
+
+def _hierarchy_metadata(value: object) -> dict[str, str]:
+    """Lưu cùng một giá trị đã chuẩn hóa trong hierarchy.text và hierarchy_text."""
+    hierarchy = _normalize_hierarchy(value)
+    if hierarchy is None:
+        return {}
+    return {"hierarchy": json.dumps(hierarchy, ensure_ascii=False), "hierarchy_text": hierarchy["text"]}
+
+
 def _chroma_metadata(row: dict) -> dict:
-    """Giữ metadata của Step 04, mã hóa đối tượng lồng thành chuỗi JSON."""
-    return {
+    """Mã hóa metadata của Step 04 và chuẩn hóa hierarchy trước khi lưu."""
+    source = row.get("metadata", {})
+    metadata = {
         key: value if isinstance(value, (str, int, float, bool)) else json.dumps(value, ensure_ascii=False)
-        for key, value in row.get("metadata", {}).items()
+        for key, value in source.items()
         if value is not None
     }
+    metadata.update(_hierarchy_metadata(source.get("hierarchy")))
+    return metadata
+
+
+def ensure_hierarchy_filter(collection: Collection) -> None:
+    """Chuẩn hóa hierarchy của các chunk đã lưu theo phiên bản hiện tại."""
+    metadata = collection.metadata or {}
+    if metadata.get("hierarchy_text_version") == HIERARCHY_TEXT_VERSION:
+        return
+
+    # Chỉ cập nhật metadata theo ID, giữ nguyên văn bản PDF và embedding đã lưu.
+    batch_size = 500
+    for offset in range(0, collection.count(), batch_size):
+        rows = collection.get(limit=batch_size, offset=offset, include=["metadatas"])
+        ids = []
+        updates = []
+        for row_id, row_metadata in zip(rows["ids"], rows["metadatas"] or [], strict=True):
+            row_metadata = row_metadata or {}
+            normalized = _hierarchy_metadata(row_metadata.get("hierarchy"))
+            if any(row_metadata.get(key) != value for key, value in normalized.items()):
+                ids.append(row_id)
+                updates.append(normalized)
+        if ids:
+            collection.update(ids=ids, metadatas=updates)
+
+    collection.modify(metadata={**metadata, "hierarchy_text_version": HIERARCHY_TEXT_VERSION})
 
 
 async def save_vt_db_chromadb(
@@ -86,10 +168,9 @@ async def save_vt_db_chromadb(
     client, model = openrouter_client("modelEmbedding", timeout_ms=120_000)
     # Tên lưu trên đĩa phân biệt cả các PDF trùng tên hiển thị.
     file_key = source.parent.name
-    collection_name = "pdf_" + sha256(file_key.encode("utf-8")).hexdigest()[:32]
-    store = chromadb.PersistentClient(path=str(CHROMA_DIR), settings=Settings(anonymized_telemetry=False))
+    store = open_chroma_store()
     collection = store.get_or_create_collection(
-        name=collection_name, embedding_function=None,
+        name=vector_collection_name(file_key), embedding_function=None,
         metadata={"storedFile": file_key, "embeddingModel": model},
     )
     if (collection.metadata or {}).get("embeddingModel") != model:

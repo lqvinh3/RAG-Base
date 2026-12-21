@@ -272,7 +272,7 @@ def _with_vector_rows(nodes: list[dict], result: dict, pdf_path: Path, file_name
                 reference_label = f"{label} {title}"
         hierarchy = (*ancestors, (label, page, reference_label)) if label else ancestors
 
-        # Dùng chung phần ngữ cảnh trong ngoặc vuông cho vector và hierarchy.text.
+        # Dùng ngữ cảnh cho vector và lưu hierarchy.text dưới dạng chuỗi không có ngoặc bọc.
         if node_text:
             reference = " - ".join(part for part in (short_name, *(part for _, _, part in hierarchy)) if part)
             context = f"[{reference}]" if reference else ""
@@ -286,7 +286,7 @@ def _with_vector_rows(nodes: list[dict], result: dict, pdf_path: Path, file_name
                     **file_metadata,
                     "page": page,
                     "hierarchy": {
-                        "text": context,
+                        "text": reference,
                         "list_item": [{"text": part, "page": str(part_page)} for part, part_page, _ in hierarchy],
                     },
                 },
