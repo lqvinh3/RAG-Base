@@ -1,11 +1,17 @@
-from enum import IntEnum  # Dùng số nguyên ổn định cho các vai trò.
+from collections.abc import Iterable
+
+from constants.constants import CONSTANTS, Role  # Giữ đường dẫn import cũ cho các module đang dùng.
+
+USER_ROLE_CHECK = CONSTANTS.USER_ROLE_CHECK  # Ràng buộc được sinh từ role trong constants.py.
+
+def format_roles(roles: Iterable[Role]) -> str:
+    """Sắp xếp, bỏ mã trùng rồi lưu role theo dạng 1 | 2 | 3."""
+    return CONSTANTS.ROLE_SEPARATOR.join(str(role.value) for role in sorted(set(roles)))
 
 
-class Role(IntEnum):  # Khai báo mã role giống phía React.
-    admin = 1  # Mã vai trò quản trị.
-    sale = 2  # Mã vai trò bán hàng.
-    customer = 3  # Mã vai trò khách hàng.
-    accounting = 4  # Mã vai trò kế toán.
+def parse_roles(value: str) -> list[Role]:
+    """Đọc lại các mã role từ chuỗi đã lưu trong SQLite."""
+    return [Role(int(code)) for code in value.split("|") if code.strip()]
 
 
-USER_ROLE_CHECK = "role IN (" + ", ".join(str(role.value) for role in Role) + ")"  # Sinh ràng buộc SQLite từ chính các mã role.
+__all__ = ["Role", "USER_ROLE_CHECK", "format_roles", "parse_roles"]

@@ -1,25 +1,34 @@
 from typing import Annotated, Literal  # Nhập các kiểu cần giới hạn giá trị.
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator  # Nhập các công cụ kiểm tra dữ liệu.
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, StringConstraints, field_validator  # Nhập các công cụ kiểm tra dữ liệu.
 
-from model.roles import Role  # Dùng các mã role chung.
+from constants.constants import CONSTANTS, ChatRole, Role  # Dùng chung mã vai trò và giới hạn đầu vào.
+from model.roles import parse_roles
+
+
+def require_role_number(value: object) -> object:
+    """Chỉ chấp nhận mã role là số nguyên trong JSON."""
+    if not isinstance(value, int) or isinstance(value, bool):
+        raise ValueError("Vai trò phải là mã số nguyên.")
+    return value
+
+
+RoleCode = Annotated[Role, BeforeValidator(require_role_number)]
+
+
+class RoleSelection(BaseModel):
+    """Các role được chọn trong modal."""
+
+    roles: list[RoleCode] = Field(max_length=len(Role))
 
 
 class Credentials(BaseModel):  # Kiểm tra dữ liệu đăng ký và đăng nhập.
-    phone: Annotated[str, StringConstraints(strip_whitespace=True, pattern=r"^\+?[0-9]{8,15}$")]  # Số có 8 đến 15 chữ số, có thể bắt đầu bằng dấu cộng.
-    password: str = Field(min_length=8, max_length=128)  # Giới hạn độ dài mật khẩu.
+    phone: Annotated[str, StringConstraints(strip_whitespace=True, pattern=CONSTANTS.PHONE_PATTERN)]  # Số có 8 đến 15 chữ số, có thể bắt đầu bằng dấu cộng.
+    password: str = Field(min_length=CONSTANTS.PASSWORD_MIN_LENGTH, max_length=CONSTANTS.PASSWORD_MAX_LENGTH)  # Giới hạn độ dài mật khẩu.
 
 
 class Registration(Credentials):  # Bổ sung vai trò cho yêu cầu đăng ký.
-    role: Role = Role.customer  # Giữ mặc định khách hàng cho các client cũ.
-
-    # Chỉ chấp nhận mã role là số nguyên trong dữ liệu gửi lên.
-    @field_validator("role", mode="before")  # Kiểm tra kiểu trước khi Pydantic đối chiếu enum.
-    @classmethod  # Định nghĩa bộ kiểm tra dùng chung cho lớp đăng ký.
-    def require_role_number(cls, value: object) -> object:  # Loại chuỗi, số thực và giá trị đúng sai.
-        if not isinstance(value, int) or isinstance(value, bool):  # Kiểm tra đúng kiểu số nguyên của JSON.
-            raise ValueError("Vai trò phải là mã số nguyên.")  # Báo lỗi để API trả trạng thái 422.
-        return value  # Để Pydantic đối chiếu mã với enum Role.
+    role: RoleCode = CONSTANTS.ROLE.customer  # Mặc định khách hàng khi đăng ký.
 
 
 class SessionToken(BaseModel):  # Trả access token và thông tin tài khoản cho React.
@@ -27,18 +36,20 @@ class SessionToken(BaseModel):  # Trả access token và thông tin tài khoản
     expires_in: int  # Thời hạn access token tính bằng giây.
     token_type: Literal["bearer"] = "bearer"  # Kiểu xác thực trong header.
     phone: str  # Số điện thoại của tài khoản đang đăng nhập.
-    role: Role  # Mã vai trò hiện tại được đọc từ tài khoản.
+    role: Role | None  # Vai trò đầu tiên cho các client cũ.
+    roles: list[Role]  # Các vai trò hiện tại của tài khoản.
+    available_roles: list[Role]  # Lựa chọn checkbox từ enum server.
 
 
 class ChatInput(BaseModel):  # Kiểm tra tin nhắn mới trước khi ghi vào SQLite.
-    text_chat: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2000)]  # Cắt khoảng trắng và giới hạn nội dung.
+    text_chat: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=CONSTANTS.CHAT_TEXT_LIMIT)]  # Cắt khoảng trắng và giới hạn nội dung.
 
 
 class ChatMessage(BaseModel):  # Định dạng một tin nhắn trả về client.
     model_config = ConfigDict(from_attributes=True)  # Đọc các trường trực tiếp từ đối tượng SQLAlchemy.
     id: int  # Mã tin nhắn.
     user_id: int  # Mã người dùng sở hữu tin nhắn.
-    role: Literal["a.i", "user"]  # Vai trò xuất hiện trong cuộc trò chuyện.
+    role: ChatRole  # Vai trò xuất hiện trong cuộc trò chuyện.
     text_chat: str  # Nội dung được hiển thị dưới dạng văn bản.
 
 
@@ -51,11 +62,18 @@ class FileUploadRead(BaseModel):  # Phản hồi cho danh sách và tệp vừa 
     dung_luong: int  # Dung lượng thực tế tính bằng byte.
     creteAt: str  # Thời điểm lưu để hiển thị dưới thông tin tệp.
     updateAt: str  # Thời điểm sửa thông tin gần nhất.
+    roles: list[Role] = Field(validation_alias="role")  # Đọc từ cột role dạng text.
+
+    @field_validator("roles", mode="before")
+    @classmethod
+    def read_stored_roles(cls, value: str) -> list[Role]:
+        """Đọc các mã role của PDF trước khi trả JSON."""
+        return parse_roles(value)
 
 
 class CreateVectorDb(BaseModel):
     """Tên tệp và số trang gốc mà người dùng đã đánh dấu X."""
-    fileName: str = Field(min_length=5, max_length=255)
+    fileName: str = Field(min_length=CONSTANTS.PDF_NAME_MIN_LENGTH, max_length=CONSTANTS.PDF_NAME_MAX_LENGTH)
     excludedPages: list[Annotated[int, Field(strict=True, ge=1)]]
 
 

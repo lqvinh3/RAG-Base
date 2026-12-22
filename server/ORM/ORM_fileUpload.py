@@ -1,4 +1,4 @@
-from sqlalchemy import CheckConstraint, ForeignKey, Index, String  # Nhập công cụ khai báo cột và ràng buộc.
+from sqlalchemy import CheckConstraint, ForeignKey, Index, String, Text  # Nhập công cụ khai báo cột và ràng buộc.
 from sqlalchemy.orm import Mapped, mapped_column  # Khai báo cách ánh xạ vào SQLite.
 
 from model.base import Base  # Dùng chung lớp nền với các bảng ứng dụng.
@@ -21,3 +21,4 @@ class FileUpload(Timestamps, Base):  # Ánh xạ tệp PDF thuộc một ngườ
     fileNameStore: Mapped[str] = mapped_column(String(160), unique=True)  # Tên đã được làm an toàn khi ghi lên máy.
     extention: Mapped[str] = mapped_column(String(4))  # Đuôi tệp PDF gồm dấu chấm.
     dung_luong: Mapped[int]  # Dung lượng thực tế tính bằng byte.
+    role: Mapped[str] = mapped_column(Text, server_default="")  # PDF mới có danh sách role trống.

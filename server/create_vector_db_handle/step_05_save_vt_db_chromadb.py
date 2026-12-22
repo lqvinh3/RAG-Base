@@ -12,14 +12,12 @@ from chromadb.config import Settings
 from openrouter import OpenRouter
 from openrouter.errors import OpenRouterError, ResponseValidationError
 
+from constants.constants import CONSTANTS
+
 from .step_01_process_pdf_indent import write_json
 from .step_02_DanhGia_Evaluate_EachPagePDF import openrouter_client
 
 
-CHROMA_DIR = Path(__file__).resolve().parent.parent / "ChromaDB"
-MAX_EMBEDDING_REQUESTS = 20
-SAVED_FLAG = "isFinishSaveVtDB"
-HIERARCHY_TEXT_VERSION = 2
 
 
 def vector_collection_name(file_key: str) -> str:
@@ -29,12 +27,12 @@ def vector_collection_name(file_key: str) -> str:
 
 def open_chroma_store() -> chromadb.ClientAPI:
     """Mở ChromaDB dùng chung cho bước lưu và tra cứu PDF."""
-    return chromadb.PersistentClient(path=str(CHROMA_DIR), settings=Settings(anonymized_telemetry=False))
+    return chromadb.PersistentClient(path=str(CONSTANTS.CHROMA_DIR), settings=Settings(anonymized_telemetry=False))
 
 
 def chroma_sqlite_path() -> Path:
     """Trả đường dẫn SQLite của ChromaDB đang dùng."""
-    return CHROMA_DIR / "chroma.sqlite3"
+    return CONSTANTS.CHROMA_DIR / CONSTANTS.CHROMA_DB_NAME
 
 
 def chroma_store_exists() -> bool:
@@ -51,10 +49,36 @@ def _read_vector_report(source: Path) -> tuple[dict, list[dict]]:
     return data, rows
 
 
+def ensure_vector_report_file_id(source: Path, file_id: int) -> tuple[dict, list[dict]]:
+    """Đổi metadata Step 04 cũ sang ID và giữ tiến độ đã lưu."""
+    report, rows = _read_vector_report(source)
+    changed = False
+    for row in rows:
+        metadata = row.get("metadata", {})
+        if not isinstance(metadata, dict):
+            raise ValueError("Metadata của chunk không hợp lệ.")
+        if metadata.get(CONSTANTS.VECTOR_FILE_ID_KEY, file_id) != file_id:
+            raise ValueError("ID tài liệu không khớp với báo cáo Step 04 đã lưu.")
+        updated = {key: value for key, value in metadata.items() if key not in ("fileName", "pathFile")}
+        updated[CONSTANTS.VECTOR_FILE_ID_KEY] = file_id
+        if updated != row.get("metadata"):
+            row["metadata"] = updated
+            changed = True
+        if "isSaveVTFinish" in row:
+            del row["isSaveVTFinish"]
+            changed = True
+        if CONSTANTS.VECTOR_SAVED_FLAG not in row:
+            row[CONSTANTS.VECTOR_SAVED_FLAG] = False
+            changed = True
+    if changed:
+        write_json(source, report)
+    return report, rows
+
+
 def read_vector_progress(source: Path) -> tuple[int, int]:
     """Đếm số chunk đã lưu bền vững và tổng số chunk để báo tiến độ."""
     _, rows = _read_vector_report(source)
-    saved = sum(row.get(SAVED_FLAG) is True for row in rows) if chroma_store_exists() else 0
+    saved = sum(row.get(CONSTANTS.VECTOR_SAVED_FLAG) is True for row in rows) if chroma_store_exists() else 0
     return saved, len(rows)
 
 
@@ -105,7 +129,7 @@ def _hierarchy_metadata(value: object) -> dict[str, str]:
     hierarchy = _normalize_hierarchy(value)
     if hierarchy is None:
         return {}
-    return {"hierarchy": json.dumps(hierarchy, ensure_ascii=False), "hierarchy_text": hierarchy["text"]}
+    return {"hierarchy": json.dumps(hierarchy, ensure_ascii=False), CONSTANTS.VECTOR_HIERARCHY_KEY: hierarchy["text"]}
 
 
 def _chroma_metadata(row: dict) -> dict:
@@ -123,11 +147,11 @@ def _chroma_metadata(row: dict) -> dict:
 def ensure_hierarchy_filter(collection: Collection) -> None:
     """Chuẩn hóa hierarchy của các chunk đã lưu theo phiên bản hiện tại."""
     metadata = collection.metadata or {}
-    if metadata.get("hierarchy_text_version") == HIERARCHY_TEXT_VERSION:
+    if metadata.get("hierarchy_text_version") == CONSTANTS.VECTOR_HIERARCHY_VERSION:
         return
 
     # Chỉ cập nhật metadata theo ID, giữ nguyên văn bản PDF và embedding đã lưu.
-    batch_size = 500
+    batch_size = CONSTANTS.CHROMA_BATCH_SIZE
     for offset in range(0, collection.count(), batch_size):
         rows = collection.get(limit=batch_size, offset=offset, include=["metadatas"])
         ids = []
@@ -141,15 +165,33 @@ def ensure_hierarchy_filter(collection: Collection) -> None:
         if ids:
             collection.update(ids=ids, metadatas=updates)
 
-    collection.modify(metadata={**metadata, "hierarchy_text_version": HIERARCHY_TEXT_VERSION})
+    collection.modify(metadata={**metadata, "hierarchy_text_version": CONSTANTS.VECTOR_HIERARCHY_VERSION})
+
+
+def ensure_collection_file_id(collection: Collection, file_id: int) -> None:
+    """Gắn ID fileUpload vào collection cũ mà không tạo lại embedding."""
+    metadata = collection.metadata or {}
+    field = CONSTANTS.VECTOR_FILE_ID_KEY
+    if metadata.get(field) == file_id:
+        return
+    if field in metadata:
+        raise ValueError("ID tài liệu không khớp với collection đã lưu.")
+
+    # ChromaDB dùng None để bỏ khóa metadata cũ trong thao tác update.
+    batch_size = CONSTANTS.CHROMA_BATCH_SIZE
+    for offset in range(0, collection.count(), batch_size):
+        ids = collection.get(limit=batch_size, offset=offset, include=[])["ids"]
+        if ids:
+            collection.update(ids=ids, metadatas=[{field: file_id, "fileName": None, "pathFile": None} for _ in ids])
+    collection.modify(metadata={**metadata, field: file_id})
 
 
 async def save_vt_db_chromadb(
-    step_04_json: str | Path, *, on_progress: Callable[[int, int], None] | None = None,
+    step_04_json: str | Path, *, file_id: int, on_progress: Callable[[int, int], None] | None = None,
 ) -> None:
     """Tạo embedding và lưu chunk vào collection riêng của PDF."""
     source = Path(step_04_json).resolve()
-    report, rows = _read_vector_report(source)
+    report, rows = ensure_vector_report_file_id(source, file_id)
     total = len(rows)
     if not rows:
         if on_progress is not None:
@@ -165,7 +207,9 @@ async def save_vt_db_chromadb(
     ) or len({row["id"] for row in rows}) != total:
         raise ValueError("Mỗi chunk phải có id nguyên dương riêng, text_to_vector và metadata hợp lệ.")
 
-    client, model = openrouter_client("modelEmbedding", timeout_ms=120_000)
+    client, model = openrouter_client(
+        CONSTANTS.EMBEDDING_MODEL_FIELD, timeout_ms=CONSTANTS.OPENROUTER_SHORT_TIMEOUT_MS,
+    )
     # Tên lưu trên đĩa phân biệt cả các PDF trùng tên hiển thị.
     file_key = source.parent.name
     store = open_chroma_store()
@@ -173,19 +217,23 @@ async def save_vt_db_chromadb(
         name=vector_collection_name(file_key), embedding_function=None,
         metadata={"storedFile": file_key, "embeddingModel": model},
     )
-    if (collection.metadata or {}).get("embeddingModel") != model:
+    collection_metadata = collection.metadata or {}
+    if collection_metadata.get("storedFile") != file_key:
+        raise ValueError("Tên tài liệu không khớp với collection đã lưu.")
+    if collection_metadata.get("embeddingModel") != model:
         raise ValueError("Model embedding trong key2.json khác model của collection đã lưu.")
+    ensure_collection_file_id(collection, file_id)
 
     # Đối chiếu ChromaDB với JSON để khôi phục nếu dừng sau upsert nhưng trước khi ghi cờ.
     pending = []
     changed = False
-    for batch in batched(rows, MAX_EMBEDDING_REQUESTS):
+    for batch in batched(rows, CONSTANTS.MAX_OPENROUTER_REQUESTS):
         records = collection.get(ids=[str(row["id"]) for row in batch], include=["documents"])
         documents = dict(zip(records["ids"], records["documents"], strict=True))
         for row in batch:
             saved = documents.get(str(row["id"])) == row["text_to_vector"]
-            if row.get(SAVED_FLAG) is not saved:
-                row[SAVED_FLAG] = saved
+            if row.get(CONSTANTS.VECTOR_SAVED_FLAG) is not saved:
+                row[CONSTANTS.VECTOR_SAVED_FLAG] = saved
                 changed = True
             if not saved:
                 pending.append(row)
@@ -196,7 +244,7 @@ async def save_vt_db_chromadb(
         on_progress(saved_count, total)
 
     async with client:
-        for batch in batched(pending, MAX_EMBEDDING_REQUESTS):
+        for batch in batched(pending, CONSTANTS.MAX_OPENROUTER_REQUESTS):
             # Gửi tối đa 20 request. Giữ các vector đã trả thành công nếu một request bị lỗi.
             results = await asyncio.gather(
                 *(_embed_chunk(client, model, row) for row in batch), return_exceptions=True,
@@ -211,7 +259,7 @@ async def save_vt_db_chromadb(
                 )
                 # Đánh dấu và báo tiến độ sau khi ChromaDB xác nhận lưu.
                 for row, _ in ready:
-                    row[SAVED_FLAG] = True
+                    row[CONSTANTS.VECTOR_SAVED_FLAG] = True
                 write_json(source, report)
                 saved_count += len(ready)
                 if on_progress is not None:

@@ -8,10 +8,13 @@ import ConfirmDialog from './components/ConfirmDialog' // Hỏi xác nhận trư
 import FilePicker from './components/FilePicker' // Nhận PDF từ hộp thoại trình duyệt.
 import PdfFileInfo from './components/PdfFileInfo' // Hiển thị thông tin và nút xem nhỏ.
 import type { PdfDetails } from './components/PdfFileInfo' // Dùng chung kiểu metadata của tệp.
+import RoleDialog from './components/RoleDialog'
 import SavedPdfList from './components/SavedPdfList' // Hiển thị PDF đã được máy chủ xác nhận.
 import UploadProgress from './components/UploadProgress' // Hiển thị tiến độ truyền và trạng thái ghi.
-import { deleteSavedPdf, fetchSavedPdf, resumeVectorDb, savePdf } from './fileApi' // Tải, mở, tiếp tục và xóa PDF theo quyền của tài khoản.
+import { deleteSavedPdf, fetchSavedPdf, resumeVectorDb, savePdf, savePdfRoles } from './fileApi' // Tải, mở, tiếp tục và xóa PDF theo quyền của tài khoản.
 import type { SavedPdf, VectorDbJob } from './fileApi' // Nhận các bản ghi và tiến độ xử lý PDF.
+import { ROLE } from './roles'
+import type { RoleId } from './roles'
 
 type Selection = PdfDetails & { file: File } // Giữ tệp gốc cạnh metadata để gửi khi người dùng bấm lưu.
 const MAX_UPLOAD_BYTES = 128 * 1024 * 1024 // Dùng cùng giới hạn dung lượng với FastAPI.
@@ -28,6 +31,7 @@ export default function NapDuLieu() { // Điều phối luồng chọn, xem và 
   const [progress, setProgress] = useState<number | null>(null) // Theo dõi tiến độ lượt tải hiện tại.
   const [savedSelectionId, setSavedSelectionId] = useState<number | null>(null) // Giữ ID khi máy chủ đã lưu tệp đang chọn.
   const [error, setError] = useState('') // Hiển thị lỗi chọn, lưu hoặc mở tệp.
+  const [roleTarget, setRoleTarget] = useState<SavedPdf | null>(null)
   const [deleteTarget, setDeleteTarget] = useState<SavedPdf | null>(null) // Giữ PDF đang chờ xác nhận xóa.
   const [deleting, setDeleting] = useState(false) // Khóa hộp thoại trong lúc máy chủ xử lý.
   const [deleteError, setDeleteError] = useState('') // Báo lỗi bên trong hộp thoại xác nhận.
@@ -43,6 +47,7 @@ export default function NapDuLieu() { // Điều phối luồng chọn, xem và 
   if (library && library.owner !== owner) { // Xóa dữ liệu của tài khoản cũ trước khi dựng lại trang.
     setLibrary(null) // Bỏ danh sách PDF riêng tư khỏi bộ nhớ.
     setSavedSelectionId(null) // Bỏ xác nhận tải của tài khoản đã đóng phiên.
+    setRoleTarget(null) // Đóng modal role của tài khoản cũ.
     setDeleteTarget(null) // Đóng hộp thoại đang giữ tệp của tài khoản trước.
     setDeleteNotice('') // Bỏ thông báo của tài khoản trước.
   } // Kết thúc dọn dữ liệu sau khi tài khoản thay đổi.
@@ -269,6 +274,14 @@ export default function NapDuLieu() { // Điều phối luồng chọn, xem và 
     void readSelection(Array.from(event.dataTransfer.files)) // Đọc tệp vừa thả.
   } // Kết thúc xử lý thả tệp.
 
+  // Cập nhật đúng dòng PDF sau khi máy chủ đã lưu các role.
+  async function updateFileRoles(file: SavedPdf, roles: RoleId[], signal: AbortSignal) {
+    const updated = await request((token, requestSignal) => savePdfRoles(file.id, roles, token, requestSignal), signal)
+    setLibrary((current) => current && current.owner === owner
+      ? { ...current, files: current.files.map((item) => item.id === file.id ? updated : item) }
+      : current)
+  }
+
   return ( // Hiển thị thư viện bên trái và trình nạp PDF bên phải.
     <div __id="pdf-upload-page" className="pdf-page">{/* Bố trí hai vùng của trang Nạp Dữ liệu. */}
       <aside __id="pdf-library" className="panel pdf-library" aria-label="PDF đã lưu">{/* Cột trái chứa các nhóm PDF có trong SQLite. */}
@@ -278,7 +291,7 @@ export default function NapDuLieu() { // Điều phối luồng chọn, xem và 
           <p __id="pdf-library-status" className="pdf-hint" role="status">{signingOut ? 'Đang đăng xuất…' : 'Đang tải danh sách…'}</p> // Hiển thị thao tác đang thực hiện.
         ) : ( // Chỉ hiện dữ liệu thuộc tài khoản hiện tại.
           <SavedPdfList files={activeLibrary.files} vectorJobs={vectorProgress?.owner === owner ? vectorProgress?.jobs ?? null : null}
-            resumingFileId={resumingFileId} onResume={resumeFile} onView={openSavedFile} onDelete={askToDelete} /> // Mỗi nhóm dùng đúng trạng thái server trả về.
+            resumingFileId={resumingFileId} onResume={resumeFile} onView={openSavedFile} onSetRole={setRoleTarget} onDelete={askToDelete} /> // Mỗi nhóm dùng đúng trạng thái server trả về.
         )}{/* Kết thúc nội dung cột bên trái. */}
       </aside>{/* Kết thúc danh sách PDF đã lưu. */}
       <section __id="pdf-upload-workspace" className="workspace-page pdf-workspace">{/* Cột phải chứa vùng nạp và PDF được chọn. */}
@@ -302,6 +315,11 @@ export default function NapDuLieu() { // Điều phối luồng chọn, xem và 
           {error && <p __id="pdf-upload-error" className="error" role="alert">{error}</p>}{/* Báo lỗi tải lên hoặc mở tài liệu. */}
         </div>{/* Kết thúc khung nạp dữ liệu. */}
       </section>{/* Kết thúc cột nạp tài liệu. */}
+      {roleTarget && session && !signingOut && activeLibrary && (
+        <RoleDialog title={'Chỉnh sửa role cho file ' + roleTarget.fileName + roleTarget.extention}
+          availableRoles={session.available_roles ?? Object.values(ROLE)} selectedRoles={roleTarget.roles ?? []}
+          onClose={() => setRoleTarget(null)} onSave={(roles, signal) => updateFileRoles(roleTarget, roles, signal)} />
+      )}
       {deleteTarget && !signingOut && activeLibrary && ( // Chỉ mở modal cho PDF của tài khoản đang hiển thị.
         <ConfirmDialog question={'Bạn có muốn xóa file "' + deleteTarget.fileName + deleteTarget.extention + '" không?'} pending={deleting} error={deleteError} onCancel={() => setDeleteTarget(null)} onConfirm={confirmDelete} /> // Hỏi tên đầy đủ của tệp và chờ Có hoặc Không.
       )}{/* Kết thúc phần xác nhận xóa. */}

@@ -13,3 +13,8 @@ export const ROLE_LABELS: Record<RoleId, string> = { // Đặt nhãn tiếng Vi�
   [ROLE.customer]: 'Khách hàng', // Nhãn cho customer.
   [ROLE.accounting]: 'Kế toán', // Nhãn cho accounting.
 } // Kết thúc các nhãn vai trò.
+
+// Ghép đầy đủ tên vai trò cạnh số điện thoại và dưới tên PDF.
+export function formatRoleNames(roles: readonly RoleId[]): string {
+  return roles.map((role) => ROLE_LABELS[role]).join(' | ') || 'Chưa chọn vai trò'
+}

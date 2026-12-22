@@ -1,6 +1,7 @@
 import { useNavigate } from 'react-router'
 import type { SavedPdf, VectorDbJob } from '../fileApi' // Dùng dữ liệu PDF và tiến độ từ server.
 import { formatFileDate, formatSize } from '../fileFormat' // Hiển thị ngày và dung lượng nhất quán.
+import { formatRoleNames } from '../roles' // Dùng chung cách ghép tên role với thanh tài khoản.
 import Button from './Button' // Dùng nút chung để xem và xóa PDF.
 import VectorDbProgress from './VectorDbProgress'
 
@@ -10,11 +11,12 @@ type SavedPdfListProps = { // Khai báo dữ liệu và thao tác của danh sá
   resumingFileId: number | null // Tệp đang gửi yêu cầu tiếp tục.
   onResume: (file: SavedPdf) => void // Tiếp tục xử lý tệp đã có Step 01.
   onView: (file: SavedPdf) => void // Mở một PDF được chọn.
+  onSetRole: (file: SavedPdf) => void // Mở modal chỉnh role cho đúng tệp.
   onDelete: (file: SavedPdf) => void // Mở xác nhận xóa PDF được chọn.
 } // Kết thúc thuộc tính danh sách.
 
 // Hiển thị các tệp đã lưu cùng nút xem và xóa.
-export default function SavedPdfList({ files, vectorJobs, resumingFileId, onResume, onView, onDelete }: SavedPdfListProps) { // Hiển thị tệp cũ nhất trước.
+export default function SavedPdfList({ files, vectorJobs, resumingFileId, onResume, onView, onSetRole, onDelete }: SavedPdfListProps) { // Hiển thị tệp cũ nhất trước.
   const navigate = useNavigate()
   if (!files.length) return <p __id="saved-pdf-empty" className="pdf-hint">Chưa có tệp PDF đã lưu.</p> // Giữ trạng thái trống dễ hiểu.
   const orderedFiles = [...files].sort((first, second) => first.creteAt.localeCompare(second.creteAt) || first.id - second.id) // Dùng ID tăng dần nếu trùng thời gian tạo.
@@ -33,7 +35,12 @@ export default function SavedPdfList({ files, vectorJobs, resumingFileId, onResu
           <li key={file.id} __id={'saved-pdf-' + file.id} className="saved-pdf">{/* Khung thông tin của một tệp. */}
             <div __id={'saved-pdf-header-' + file.id} className="saved-pdf-header">{/* Đặt số thứ tự cạnh tên tệp. */}
               <span __id={'saved-pdf-order-' + file.id} className="saved-order" aria-hidden="true">{index + 1}</span>{/* Hiển thị thứ tự hiện tại trong danh sách. */}
-              <h3 __id={'saved-pdf-name-' + file.id}>{file.fileName + file.extention}</h3>{/* Ghép tên gốc với đuôi PDF. */}
+              <div __id={'saved-pdf-title-' + file.id} className="saved-pdf-title">{/* Đặt các role ngay dưới tên tệp. */}
+                <h3 __id={'saved-pdf-name-' + file.id}>{file.fileName + file.extention}</h3>
+                <p __id={'saved-pdf-role-names-' + file.id} className="saved-pdf-meta">(Vai trò của tài liệu: {formatRoleNames(file.roles ?? [])})</p>
+              </div>
+              <Button __id={'saved-pdf-set-role-' + file.id} compact variant="secondary"
+                aria-haspopup="dialog" aria-label={'Set role ' + file.fileName + file.extention} onClick={() => onSetRole(file)}>Set role</Button>
               {vectorJobs && !canResume && <Button __id={'saved-pdf-delete-' + file.id} compact variant="danger" disabled={busy} onClick={() => onDelete(file)} aria-label={'Xóa ' + file.fileName + file.extention}>Xóa</Button>}{/* Ẩn nút xóa sau khi Step 01 đã được lưu. */}
             </div>{/* Kết thúc hàng tên tệp. */}
             <p __id={'saved-pdf-size-and-pages-' + file.id} className="saved-pdf-meta">{formatSize(file.dung_luong)} · {file.pages} trang</p>{/* Hiển thị dung lượng và số trang. */}

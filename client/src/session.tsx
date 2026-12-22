@@ -2,9 +2,10 @@ import { useCallback, useEffect, useRef, useState } from 'react' // Chia sẻ ph
 import type { ReactNode } from 'react' // Khai báo nội dung nằm trong bộ quản lý phiên.
 
 import { api, ApiError, errorMessage } from './api' // Dùng chung các API tài khoản.
-import type { Session } from './api' // Giữ access token trong bộ nhớ của React.
+import type { RoleSelection, Session } from './api' // Giữ access token trong bộ nhớ của React.
 
 import { SessionContext } from './sessionContext' // Cấp phiên cho các component ở mọi trang.
+import type { RoleId } from './roles'
 import type { AuthorizedRequest } from './sessionContext' // Dùng kiểu chung cho các yêu cầu đã xác thực.
 
 // Quản lý một phiên cho Home, Chat và Nạp Dữ liệu.
@@ -124,5 +125,18 @@ export default function SessionProvider({ children }: { children: ReactNode }) {
     } // Kết thúc làm mới access token.
   }, [replaceSession]) // Giữ hàm ổn định khi chỉ thay access token.
 
-  return <SessionContext.Provider value={{ session, restoring, signingOut, logoutError, authenticate, signOut, request }}>{children}</SessionContext.Provider> // Cấp chung một phiên cho toàn bộ tuyến React.
+  // Ghi role của phiên hiện tại, rồi đồng bộ thanh tài khoản từ JSON máy chủ trả về.
+  async function saveAccountRoles(roles: RoleId[], signal: AbortSignal) {
+    const saved = await request((token, requestSignal) => api<RoleSelection>('/auth/role', {
+      method: 'PATCH', body: JSON.stringify({ roles }), signal: requestSignal,
+    }, token), signal)
+    const current = active.current
+    if (current) {
+      const updated = { ...current, roles: saved.roles, role: saved.roles[0] ?? null }
+      active.current = updated
+      setSession(updated)
+    }
+  }
+
+  return <SessionContext.Provider value={{ session, restoring, signingOut, logoutError, authenticate, signOut, saveAccountRoles, request }}>{children}</SessionContext.Provider> // Cấp chung một phiên cho toàn bộ tuyến React.
 } // Kết thúc bộ quản lý phiên.

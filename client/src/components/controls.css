@@ -28,6 +28,9 @@
 .confirm-dialog::backdrop { background: #0009; } /* Làm tối trang khi chờ xác nhận. */
 .confirm-dialog h2 { margin: 0; font-size: 1.1rem; line-height: 1.45; overflow-wrap: anywhere; } /* Cho câu hỏi và tên tệp dài xuống dòng. */
 .confirm-dialog .error { margin-top: 0.75rem; } /* Giữ lỗi ngay trong modal khi cần thử lại. */
+.role-dialog-options { display: grid; gap: 0.65rem; margin-top: 1rem; } /* Tách các lựa chọn role theo hàng. */
+.checkbox { display: flex; align-items: center; gap: 0.5rem; cursor: pointer; } /* Nối checkbox với nhãn dễ bấm. */
+.checkbox input { margin: 0; accent-color: var(--action); } /* Dùng màu nhấn của giao diện. */
 .confirm-dialog-actions { display: flex; justify-content: end; gap: 0.65rem; margin-top: 1.2rem; } /* Đặt hai lựa chọn cạnh nhau. */
 
 .field { display: grid; min-width: 0; gap: 0.35rem; } /* Căn nhãn và trường nhập theo chiều dọc. */

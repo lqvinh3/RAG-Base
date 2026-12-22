@@ -3,8 +3,12 @@ import type { RoleId } from './roles' // Dùng cùng mã role với biểu mẫu
 export type Session = { // Dữ liệu phiên trả về từ FastAPI.
   access_token: string // Giữ JWT trong bộ nhớ của React.
   phone: string // Số điện thoại của tài khoản đang dùng.
-  role: RoleId // Vai trò đã được SQLite lưu cho người dùng.
+  role: RoleId | null // Vai trò đầu tiên cho các client cũ.
+  roles: RoleId[] // Các vai trò đã lưu của tài khoản.
+  available_roles: RoleId[] // Lựa chọn role lấy từ enum trên server.
 } // Kết thúc kiểu phiên.
+
+export type RoleSelection = { roles: RoleId[] } // Các role được chọn trong modal.
 
 export type Message = { // Dữ liệu cần để hiển thị một tin nhắn.
   id: number // Dùng ID tin nhắn làm khóa của React.

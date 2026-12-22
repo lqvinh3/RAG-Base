@@ -17,16 +17,12 @@ from auth import AuthenticatedUser, DbSession  # Lấy chủ sở hữu từ JWT
 from create_vector_db_handle.create_vector_db_handle import (
     completed_vector_step, forget_vector_job, is_vector_job_active, list_vector_jobs, queue_vector_job, vector_jobs_lock,
 )
-from database import SERVER_DIR  # Xác định thư mục lưu tệp.
-from model.schemas import CreateVectorDb, FileUploadRead, VectorDbJob  # Chỉ trả dữ liệu mà giao diện cần.
+from constants.constants import CONSTANTS  # Dùng tham số và đường dẫn PDF chung.
+from model.roles import format_roles
+from model.schemas import CreateVectorDb, FileUploadRead, RoleSelection, VectorDbJob  # Chỉ trả dữ liệu mà giao diện cần.
 from model.timestamps import format_stamp  # Dùng cùng định dạng thời gian với SQLite.
 from ORM.ORM_fileUpload import FileUpload  # Ánh xạ bảng fileUpload.
 
-FOLDER_NAME = "__USER_UPLOAD_PDF"  # Đặt PDF trong thư mục được chỉ định.
-UPLOAD_DIR = SERVER_DIR / FOLDER_NAME  # Đặt thư mục lưu bên trong server.
-PDF_TYPE = "application/pdf"  # Chỉ nhận và trả nội dung PDF.
-STORED_PDF_NAME = re.compile(r"[^/\\:\x00]+__U_([0-9]+)_[0-9]{8}(?:_[0-9]{2}){3}_[0-9]{3}\.pdf", re.IGNORECASE)  # Lấy userID từ hậu tố tên lưu.
-MAX_BYTES = 128 * 1024 * 1024  # Cho phép tệp tối đa 128 MiB mà vẫn giới hạn đĩa.
 router = APIRouter(prefix="/api/files", tags=["PDF"])  # Gom các API của danh sách PDF.
 logger = getLogger(__name__)  # Dùng nhật ký của mô-đun quản lý PDF.
 
@@ -56,8 +52,8 @@ def store_file(staged: Path, original: str, byte_count: int, user_id: int, db: S
     moment = datetime.now(timezone.utc)  # Dùng chung một thời điểm cho tên tệp và SQLite.
     while True:  # Tìm tên chưa bị lượt tải khác dùng cùng mili giây.
         stamped = format_stamp(moment)  # Tạo hậu tố thời gian theo đúng định dạng.
-        stored_name = f"{safe_stem}__U_{user_id}_{stamped}.pdf"  # Ghép tên an toàn, mã người dùng và thời điểm.
-        destination = UPLOAD_DIR / stored_name  # Chỉ ghi vào thư mục PDF của máy chủ.
+        stored_name = f"{safe_stem}__U_{user_id}_{stamped}{CONSTANTS.PDF_EXTENSION}"  # Ghép tên an toàn, mã người dùng và thời điểm.
+        destination = CONSTANTS.UPLOAD_DIR / stored_name  # Chỉ ghi vào thư mục PDF của máy chủ.
         try:  # Giành quyền dùng tên bằng cách tạo tệp độc quyền.
             with destination.open("xb"):  # Không ghi đè một tệp đã tồn tại.
                 pass  # Chỉ giữ chỗ tên trước khi đổi tên tệp tạm.
@@ -68,8 +64,8 @@ def store_file(staged: Path, original: str, byte_count: int, user_id: int, db: S
     try:  # Dọn tệp chính thức nếu thao tác ghi SQLite không hoàn tất.
         staged.replace(destination)  # Đổi tên nguyên tử trong cùng thư mục lưu.
         record = FileUpload(  # Tạo bản ghi gắn với người dùng trong access token.
-            userID=user_id, pathFile=f"{FOLDER_NAME}/{stored_name}", pages=pages,  # Lưu chủ sở hữu, vị trí và số trang.
-            fileName=original, fileNameStore=stored_name, extention=".pdf", dung_luong=byte_count,  # Lưu hai tên và dung lượng.
+            userID=user_id, pathFile=f"{CONSTANTS.UPLOAD_FOLDER_NAME}/{stored_name}", pages=pages,  # Lưu chủ sở hữu, vị trí và số trang.
+            fileName=original, fileNameStore=stored_name, extention=CONSTANTS.PDF_EXTENSION, dung_luong=byte_count,  # Lưu hai tên và dung lượng.
             creteAt=stamped, updateAt=stamped,  # Dùng cùng mốc thời gian như tên trên đĩa.
         )  # Kết thúc bản ghi PDF.
         db.add(record)  # Đưa bản ghi vào giao dịch.
@@ -85,25 +81,25 @@ def store_file(staged: Path, original: str, byte_count: int, user_id: int, db: S
 
 # Nhận các byte PDF theo luồng và chỉ trả 201 sau khi lưu cả tệp lẫn SQLite.
 @router.post("", response_model=FileUploadRead, status_code=201)  # Khai báo API tải PDF.
-async def upload_pdf(request: Request, user: AuthenticatedUser, db: DbSession, fileName: str = Query(min_length=5, max_length=255)) -> FileUpload:  # Đọc tên gốc do trình duyệt gửi.
-    if request.headers.get("content-type", "").split(";", 1)[0].strip().lower() != PDF_TYPE:  # Chỉ xử lý yêu cầu có loại PDF.
+async def upload_pdf(request: Request, user: AuthenticatedUser, db: DbSession, fileName: str = Query(min_length=CONSTANTS.PDF_NAME_MIN_LENGTH, max_length=CONSTANTS.PDF_NAME_MAX_LENGTH)) -> FileUpload:  # Đọc tên gốc do trình duyệt gửi.
+    if request.headers.get("content-type", "").split(";", 1)[0].strip().lower() != CONSTANTS.PDF_TYPE:  # Chỉ xử lý yêu cầu có loại PDF.
         raise HTTPException(415, "Chỉ có thể tải tệp PDF.")  # Từ chối kiểu dữ liệu khác.
-    if not fileName.lower().endswith(".pdf") or any(char in "/\\:" or not char.isprintable() for char in fileName):  # Không chấp nhận đường dẫn hoặc ký tự điều khiển.
+    if not fileName.lower().endswith(CONSTANTS.PDF_EXTENSION) or any(char in "/\\:" or not char.isprintable() for char in fileName):  # Không chấp nhận đường dẫn hoặc ký tự điều khiển.
         raise HTTPException(422, "Tên tệp PDF không hợp lệ.")  # Trả lỗi trước khi tạo tệp tạm.
-    if request.headers.get("content-length", "").isdecimal() and int(request.headers["content-length"]) > MAX_BYTES:  # Kiểm tra sớm khi có dung lượng.
-        raise HTTPException(413, "Tệp vượt quá giới hạn 128 MiB.")  # Từ chối trước khi ghi đĩa.
-    UPLOAD_DIR.mkdir(parents=True, exist_ok=True)  # Tạo thư mục tài liệu khi tải lần đầu.
+    if request.headers.get("content-length", "").isdecimal() and int(request.headers["content-length"]) > CONSTANTS.MAX_PDF_BYTES:  # Kiểm tra sớm khi có dung lượng.
+        raise HTTPException(413, f"Tệp vượt quá giới hạn {CONSTANTS.MAX_PDF_MIB} MiB.")  # Từ chối trước khi ghi đĩa.
+    CONSTANTS.UPLOAD_DIR.mkdir(parents=True, exist_ok=True)  # Tạo thư mục tài liệu khi tải lần đầu.
     staged: Path | None = None  # Ghi nhớ chính xác tệp tạm của yêu cầu này.
     size = 0  # Đếm số byte thực tế nhận được.
     try:  # Luôn dọn tệp tạm nếu kết nối lỗi hoặc PDF không hợp lệ.
-        with NamedTemporaryFile(dir=UPLOAD_DIR, suffix=".part", delete=False) as pending:  # Nhận dữ liệu vào một tệp riêng.
+        with NamedTemporaryFile(dir=CONSTANTS.UPLOAD_DIR, suffix=".part", delete=False) as pending:  # Nhận dữ liệu vào một tệp riêng.
             staged = Path(pending.name)  # Lưu đường dẫn để đọc PDF sau khi đóng tệp.
             async for chunk in request.stream():  # Đọc từng phần từ kết nối HTTP.
                 size += len(chunk)  # Tính dung lượng dựa trên dữ liệu thật.
-                if size > MAX_BYTES:  # Giới hạn cả những yêu cầu không gửi Content-Length.
-                    raise HTTPException(413, "Tệp vượt quá giới hạn 128 MiB.")  # Dừng ghi khi tệp quá lớn.
+                if size > CONSTANTS.MAX_PDF_BYTES:  # Giới hạn cả những yêu cầu không gửi Content-Length.
+                    raise HTTPException(413, f"Tệp vượt quá giới hạn {CONSTANTS.MAX_PDF_MIB} MiB.")  # Dừng ghi khi tệp quá lớn.
                 pending.write(chunk)  # Ghi trực tiếp xuống đĩa.
-        return await run_in_threadpool(store_file, staged, fileName[:-4], size, user.id, db)  # Xác minh PDF, ghi để SQLite xác nhận và trả metadata.
+        return await run_in_threadpool(store_file, staged, fileName[:-len(CONSTANTS.PDF_EXTENSION)], size, user.id, db)  # Xác minh PDF, ghi để SQLite xác nhận và trả metadata.
     finally:  # Dọn phần tạm khi thành công, lỗi hoặc ngắt kết nối.
         if staged is not None:  # Kiểm tra lượt tải đã tạo tệp tạm.
             staged.unlink(missing_ok=True)  # Khi thành công, tệp đã được đổi sang tên chính thức.
@@ -126,7 +122,7 @@ def owned_upload(file_id: int, user_id: int, db: Session) -> FileUpload:
 
 def upload_path(record: FileUpload) -> Path:
     """Lấy đường dẫn gốc từ bản ghi đã xác minh trên server."""
-    root = UPLOAD_DIR.resolve()
+    root = CONSTANTS.UPLOAD_DIR.resolve()
     path = (root / record.fileNameStore).resolve()  # Tìm tệp bằng tên do máy chủ sinh.
     if path.parent != root or not path.is_file():  # Chỉ phục vụ tệp vẫn nằm trong thư mục đã định.
         raise HTTPException(404, "Không tìm thấy tệp PDF trên máy chủ.")  # Báo tệp đã bị di chuyển hoặc thất lạc.
@@ -144,6 +140,17 @@ def vector_db_status(user: AuthenticatedUser, db: DbSession) -> list[VectorDbJob
 def upload_details(file_id: int, user: AuthenticatedUser, db: DbSession) -> FileUpload:
     """Lấy tên và số trang cho màn hình chọn trang PDF."""
     return owned_upload(file_id, user.id, db)
+
+
+@router.patch("/{file_id}/role", response_model=FileUploadRead)
+def update_upload_roles(file_id: int, data: RoleSelection, user: AuthenticatedUser, db: DbSession) -> FileUpload:
+    """Cập nhật vai trò của PDF thuộc tài khoản đang đăng nhập."""
+    # Giữ cùng khóa với thao tác xóa để bản ghi còn tồn tại khi lưu.
+    with vector_jobs_lock:
+        record = owned_upload(file_id, user.id, db)
+        record.role = format_roles(data.roles)
+        db.commit()
+    return record
 
 
 @router.post("/{file_id}/vector-db", status_code=202, response_model=VectorDbJob)
@@ -173,7 +180,7 @@ def _queue_owned_pdf(record: FileUpload, excluded: set[int] | None) -> VectorDbJ
     """Gắn PDF đã xác minh với công việc chạy nền."""
     # Dùng đường dẫn từ bản ghi đã kiểm tra quyền thay cho tên Client gửi.
     try:
-        job = queue_vector_job(record.userID, record.id, upload_path(record), record.fileName + record.extention, excluded)
+        job = queue_vector_job(record.userID, record.id, upload_path(record), excluded)
     except FileNotFoundError:
         raise HTTPException(404, "Không tìm thấy tệp PDF trên máy chủ.") from None
     except ValueError as error:
@@ -187,7 +194,7 @@ def _queue_owned_pdf(record: FileUpload, excluded: set[int] | None) -> VectorDbJ
 def view_upload(file_id: int, user: AuthenticatedUser, db: DbSession) -> FileResponse:
     """Cung cấp PDF gốc để trình duyệt mở tệp hoặc tự dựng ảnh."""
     record = owned_upload(file_id, user.id, db)
-    return FileResponse(upload_path(record), media_type=PDF_TYPE, filename=record.fileName + record.extention, content_disposition_type="inline")
+    return FileResponse(upload_path(record), media_type=CONSTANTS.PDF_TYPE, filename=record.fileName + record.extention, content_disposition_type="inline")
 
 
 # Xóa bản ghi của chủ sở hữu và đưa PDF ra khỏi nơi lưu sau khi xác nhận giao dịch.
@@ -207,7 +214,7 @@ def delete_upload(file_id: int, user: AuthenticatedUser, db: DbSession) -> Respo
 
 def delete_owned_upload(file_id: int, user_id: int, db: Session) -> Response:
     """Xóa PDF và khôi phục tệp nếu giao dịch không thành công."""
-    root = UPLOAD_DIR.resolve()  # Xác định thư mục PDF trước khi thao tác trên đĩa.
+    root = CONSTANTS.UPLOAD_DIR.resolve()  # Xác định thư mục PDF trước khi thao tác trên đĩa.
     staged = root / f".delete-{user_id}-{file_id}.tmp"  # Dùng cùng tên tạm nếu chủ sở hữu cần thử lại.
     restore_target = None  # Giữ tên gốc nếu cần phục hồi PDF khi ghi SQLite thất bại.
     try:  # Giữ giao dịch mở trong lúc đưa tệp khỏi tên chính thức.
@@ -218,7 +225,7 @@ def delete_owned_upload(file_id: int, user_id: int, db: Session) -> Response:
         if staged.is_symlink() or staged.is_dir():  # Chỉ thao tác với tệp tạm do máy chủ tạo.
             raise OSError("Đường dẫn tạm của PDF không hợp lệ.")  # Dừng nếu đường dẫn trỏ sai loại tệp.
         if stored_name is not None:  # Lượt xóa này có bản ghi PDF trong SQLite.
-            name = STORED_PDF_NAME.fullmatch(stored_name)  # Kiểm tra tên có đúng định dạng lưu trên máy chủ.
+            name = CONSTANTS.STORED_PDF_NAME.fullmatch(stored_name)  # Kiểm tra tên có đúng định dạng lưu trên máy chủ.
             if name is None or name[1] != str(user_id):  # Đối chiếu userID trong tên với tài khoản đăng nhập.
                 raise HTTPException(409, "Tên tệp trên máy chủ không khớp với tài khoản của bạn.")  # Dừng trước khi đụng tới tệp trên đĩa.
             target = root / stored_name  # Mở đúng đường dẫn từ bản ghi đã kiểm tra.

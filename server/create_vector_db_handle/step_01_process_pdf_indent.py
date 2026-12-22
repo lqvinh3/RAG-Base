@@ -7,12 +7,7 @@ from tempfile import TemporaryDirectory
 
 import pymupdf
 
-
-WORK_DIR = Path(__file__).resolve().parent
-PROCESS_DIR = WORK_DIR.parent / "create_vector_db_process"
-INDENT_JSON = "step_01_pdf_indent.json"
-INDENT_PDF = "step_01_pdf_indent.pdf"
-IMAGES_DIR = "test-phan-cum-pdf-image"
+from constants.constants import CONSTANTS
 
 
 def write_json(path: Path, data: dict) -> None:
@@ -94,13 +89,13 @@ def _find_line_hits(image: pymupdf.Pixmap, dpi: int, ink_threshold: int) -> list
 
 def process_pdf_indent(
     input_pdf: str | Path,
-    tolerance: float = 10,
+    tolerance: float = CONSTANTS.PDF_INDENT_TOLERANCE,
     *,
     output_dir: Path,
     excluded_pages: set[int],
     on_page: Callable[[int, int], None],
-    dpi: int = 150,
-    ink_threshold: int = 175,
+    dpi: int = CONSTANTS.PDF_DPI,
+    ink_threshold: int = CONSTANTS.PDF_INK_THRESHOLD,
 ) -> Path:
     """Phân cụm PDF và trả đường dẫn JSON trong thư mục cùng tên tài liệu."""
     # Kiểm tra dung sai, độ phân giải và ngưỡng mực trước khi tạo ảnh.
@@ -113,9 +108,9 @@ def process_pdf_indent(
     if not source.is_file():
         raise FileNotFoundError(f"Không tìm thấy tệp PDF: {source}")
     # Các tệp đầu ra nằm trong thư mục làm việc riêng của lượt xử lý.
-    json_path = output_dir / INDENT_JSON
-    pdf_path = output_dir / INDENT_PDF
-    images_path = (output_dir / IMAGES_DIR).resolve()
+    json_path = output_dir / CONSTANTS.INDENT_JSON
+    pdf_path = output_dir / CONSTANTS.INDENT_PDF
+    images_path = (output_dir / CONSTANTS.INDENT_IMAGES_DIR).resolve()
     if images_path.parent != output_dir or pdf_path.resolve() == source:
         raise ValueError("Đường dẫn PDF đánh dấu hoặc thư mục ảnh không hợp lệ.")
 

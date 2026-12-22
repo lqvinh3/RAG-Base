@@ -24,21 +24,20 @@ from sqlalchemy.exc import IntegrityError  # Bắt lỗi ràng buộc khi lưu t
 from starlette.exceptions import HTTPException as StarletteHTTPException  # Nhận lỗi không tìm thấy từ máy chủ tệp tĩnh.
 from starlette.middleware.trustedhost import TrustedHostMiddleware  # Kiểm tra Host của yêu cầu.
 
-from auth import COOKIE_PATH, REFRESH_COOKIE, AuthenticatedUser, DbSession  # Dùng cấu hình cookie và phiên SQLite.
+from auth import AuthenticatedUser, DbSession  # Dùng kiểu xác thực và phiên SQLite.
 from auth import access_session, dummy_hash, password_hasher, revoke_session, start_session, verified_session  # Dùng luồng xác thực và thu hồi JWT.
-from chat_with_rag_handle.chat_handle import chat_handle  # Chạy luồng tìm tài liệu và lưu chat.
-from database import SERVER_DIR, engine, initialize_database  # Khởi tạo dữ liệu và quản lý kết nối.
-from model.schemas import ChatInput, ChatMessage, Credentials, Registration, SessionToken  # Dùng các lớp dữ liệu API.
+from chat_with_rag_handle.chat_handle import chat_handle, chat_history_with_roles  # Chạy luồng tìm tài liệu và lưu chat.
+from constants.constants import CONSTANTS  # Dùng giới hạn và cấu hình truy cập chung.
+from database import engine, initialize_database  # Khởi tạo dữ liệu và quản lý kết nối.
+from model.roles import format_roles, parse_roles
+from model.schemas import ChatInput, ChatMessage, Credentials, Registration, RoleSelection, SessionToken  # Dùng các lớp dữ liệu API.
 from ORM.ORM_chat import Chat  # Nhập thực thể bảng chat.
 from ORM.ORM_user import User  # Nhập thực thể bảng user.
 from uploads import router as uploads_router  # Đăng ký các API lưu, liệt kê và mở PDF.
 
 logger = getLogger(__name__)  # Giữ lỗi xử lý chat trong nhật ký server.
-LOCAL_HOSTS = ("127.0.0.1", "localhost")  # Chỉ chấp nhận tên miền vòng lặp cục bộ.
-ORIGINS = [f"http://{host}:{port}" for host in LOCAL_HOSTS for port in (5173, 8000)]  # Cho phép địa chỉ dev và bản build.
-AUTH_PATHS = {"/api/auth/register", "/api/auth/login"}  # Tách nhóm cần giới hạn chặt hơn.
-AUTH_LIMIT = RateLimitItemPerMinute(10)  # Tối đa mười lần đăng ký hoặc đăng nhập mỗi phút trên một IP.
-API_LIMIT = RateLimitItemPerMinute(60)  # Tối đa sáu mươi yêu cầu API mỗi phút trên một IP.
+AUTH_LIMIT = RateLimitItemPerMinute(CONSTANTS.AUTH_PER_MINUTE)  # Tối đa mười lần đăng ký hoặc đăng nhập mỗi phút trên một IP.
+API_LIMIT = RateLimitItemPerMinute(CONSTANTS.API_PER_MINUTE)  # Tối đa sáu mươi yêu cầu API mỗi phút trên một IP.
 limiter = FixedWindowRateLimiter(MemoryStorage())  # Khởi tạo bộ giới hạn cho ứng dụng cục bộ.
 
 
@@ -62,8 +61,8 @@ async def protect_api(request: Request, call_next) -> Response:  # Bảo vệ đ
         return await call_next(request)  # Chuyển yêu cầu giao diện cho Vite hoặc StaticFiles.
     origin = request.headers.get("origin")  # Đọc nguồn của trình duyệt để kiểm tra CSRF.
     client_ip = request.client.host if request.client else "unknown"  # Lấy địa chỉ IP từ kết nối.
-    is_auth = request.url.path.rstrip("/") in AUTH_PATHS  # Nhận diện đăng ký và đăng nhập.
-    if request.method not in {"GET", "HEAD", "OPTIONS"} and origin is not None and origin not in ORIGINS:  # Chặn nguồn lạ khi có thao tác thay đổi.
+    is_auth = request.url.path.rstrip("/") in CONSTANTS.AUTH_PATHS  # Nhận diện đăng ký và đăng nhập.
+    if request.method not in {"GET", "HEAD", "OPTIONS"} and origin is not None and origin not in CONSTANTS.ORIGINS:  # Chặn nguồn lạ khi có thao tác thay đổi.
         response = JSONResponse({"detail": "Nguồn yêu cầu không được phép."}, status_code=403)  # Từ chối trước khi đọc dữ liệu.
     elif not limiter.hit(API_LIMIT, "api", client_ip) or (is_auth and not limiter.hit(AUTH_LIMIT, "auth", client_ip)):  # Áp dụng cả giới hạn chung lẫn giới hạn đăng nhập.
         response = JSONResponse({"detail": "Bạn thao tác quá nhanh. Hãy thử lại sau một phút."}, status_code=429, headers={"Retry-After": "60"})  # Thông báo thời gian thử lại.
@@ -74,10 +73,10 @@ async def protect_api(request: Request, call_next) -> Response:  # Bảo vệ đ
 
 
 app.add_middleware(  # Thêm CORS cho React và các lệnh kiểm tra cục bộ.
-    CORSMiddleware, allow_origins=ORIGINS, allow_credentials=True,  # Cho gửi refresh cookie từ nguồn đã cho phép.
-    allow_methods=["GET", "POST", "DELETE"], allow_headers=["Authorization", "Content-Type"],  # Cho phép gửi yêu cầu xóa từ React.
+    CORSMiddleware, allow_origins=CONSTANTS.ORIGINS, allow_credentials=True,  # Cho gửi refresh cookie từ nguồn đã cho phép.
+    allow_methods=["GET", "POST", "PATCH", "DELETE"], allow_headers=["Authorization", "Content-Type"],  # Cho phép React chỉnh role và xóa PDF.
 )  # Hoàn tất cấu hình CORS.
-app.add_middleware(TrustedHostMiddleware, allowed_hosts=LOCAL_HOSTS)  # Từ chối Host ngoài hai địa chỉ cục bộ.
+app.add_middleware(TrustedHostMiddleware, allowed_hosts=CONSTANTS.LOCAL_HOSTS)  # Từ chối Host ngoài hai địa chỉ cục bộ.
 app.add_middleware(  # Thêm các header bảo mật tương đương những phần cần dùng của Helmet.
     SecureASGIMiddleware,  # Áp dụng header cho cả API và giao diện đã build.
     secure=Secure(  # Tạo chính sách vừa đủ cho tài nguyên phục vụ cùng địa chỉ.
@@ -92,12 +91,14 @@ app.add_middleware(  # Thêm các header bảo mật tương đương những ph
 # Trả lỗi nhập liệu bằng tiếng Việt và không lặp lại mật khẩu trong phản hồi.
 @app.exception_handler(RequestValidationError)  # Thay thông báo mặc định của FastAPI.
 async def validation_error(_request: Request, error: RequestValidationError) -> JSONResponse:  # Tìm thông báo theo trường nhập lỗi.
-    field = error.errors()[0]["loc"][-1]  # Chỉ lấy tên trường đầu tiên có lỗi.
+    location = error.errors()[0]["loc"]  # Lấy trường lỗi, kể cả lỗi trong một checkbox.
+    field = "role" if "roles" in location else location[-1]
+    chat_limit = f"{CONSTANTS.CHAT_TEXT_LIMIT:,}".replace(",", ".")  # Dùng dấu chấm phân cách hàng nghìn.
     messages = {  # Định nghĩa các thông báo phù hợp với giới hạn đầu vào.
-        "phone": "Số điện thoại phải có từ 8 đến 15 chữ số, có thể bắt đầu bằng dấu +.",  # Thông báo cho trường số điện thoại.
-        "password": "Mật khẩu phải dài từ 8 đến 128 ký tự.",  # Thông báo cho trường mật khẩu.
+        "phone": f"Số điện thoại phải có từ {CONSTANTS.PHONE_MIN_LENGTH} đến {CONSTANTS.PHONE_MAX_LENGTH} chữ số, có thể bắt đầu bằng dấu +.",  # Thông báo cho trường số điện thoại.
+        "password": f"Mật khẩu phải dài từ {CONSTANTS.PASSWORD_MIN_LENGTH} đến {CONSTANTS.PASSWORD_MAX_LENGTH} ký tự.",  # Thông báo cho trường mật khẩu.
         "role": "Vai trò không hợp lệ.",  # Thông báo cho trường vai trò.
-        "text_chat": "Tin nhắn phải có từ 1 đến 2.000 ký tự.",  # Thông báo cho nội dung chat.
+        "text_chat": f"Tin nhắn phải có từ 1 đến {chat_limit} ký tự.",  # Thông báo cho nội dung chat.
     }  # Kết thúc danh sách thông báo.
     return JSONResponse({"detail": messages.get(field, "Dữ liệu gửi lên không hợp lệ.")}, status_code=422)  # Trả lỗi an toàn cho client.
 
@@ -108,7 +109,7 @@ def register(data: Registration, request: Request, response: Response, db: DbSes
     user = User(  # Tạo tài khoản với mã vai trò đã được xác thực.
         phone=data.phone.removeprefix("+"),  # Chuẩn hóa đầu số.
         password_hash=password_hasher.hash(data.password),  # Chỉ lưu mật khẩu đã băm.
-        role=data.role.value,  # Lưu giá trị số nguyên của vai trò.
+        role=format_roles([data.role]),  # Lưu vai trò ban đầu theo định dạng text.
     )  # Kết thúc khởi tạo tài khoản.
     db.add(user)  # Đưa người dùng mới vào phiên ghi.
     try:  # Xử lý đăng ký trùng kể cả khi hai yêu cầu đến cùng lúc.
@@ -133,9 +134,17 @@ def login(data: Credentials, request: Request, response: Response, db: DbSession
 
 # Dùng refresh cookie để lấy access token mới trong thời hạn một ngày.
 @app.post("/api/auth/refresh", response_model=SessionToken)  # Khai báo API gia hạn access token.
-def refresh(request: Request, db: DbSession, refresh_token: Annotated[str | None, Cookie(alias=REFRESH_COOKIE)] = None) -> SessionToken:  # Đọc JWT từ cookie.
+def refresh(request: Request, db: DbSession, refresh_token: Annotated[str | None, Cookie(alias=CONSTANTS.REFRESH_COOKIE)] = None) -> SessionToken:  # Đọc JWT từ cookie.
     user, session_id, expires = verified_session(request, db, refresh_token, "refresh")  # Kiểm tra hạn và trạng thái thu hồi của phiên.
     return access_session(request, user, session_id, expires)  # Cấp access mới cùng mã phiên mà không kéo dài refresh cookie.
+
+
+@app.patch("/api/auth/role", response_model=RoleSelection)
+def update_account_roles(data: RoleSelection, user: AuthenticatedUser, db: DbSession) -> RoleSelection:
+    """Lưu vai trò của chính tài khoản lấy từ access token."""
+    user.role = format_roles(data.roles)
+    db.commit()
+    return RoleSelection(roles=parse_roles(user.role))
 
 
 # Thu hồi phiên trên máy chủ và xóa refresh cookie khỏi trình duyệt.
@@ -143,15 +152,15 @@ def refresh(request: Request, db: DbSession, refresh_token: Annotated[str | None
 def logout(request: Request, db: DbSession) -> Response:  # Kết thúc phiên bằng cookie hoặc Bearer token hiện có.
     revoke_session(request, db)  # Từ chối sử dụng lại mọi JWT của phiên sau khi đăng xuất.
     response = Response(status_code=204)  # Tạo phản hồi không có nội dung.
-    response.delete_cookie(REFRESH_COOKIE, path=COOKIE_PATH, httponly=True, samesite="strict", secure=request.url.scheme == "https")  # Xóa đúng cookie và đường dẫn đã cấp.
+    response.delete_cookie(CONSTANTS.REFRESH_COOKIE, path=CONSTANTS.COOKIE_PATH, httponly=True, samesite="strict", secure=request.url.scheme == "https")  # Xóa đúng cookie và đường dẫn đã cấp.
     return response  # Gửi chỉ thị xóa cookie cho trình duyệt.
 
 
 # Lấy tối đa 100 tin nhắn gần nhất của tài khoản đang đăng nhập.
 @app.get("/api/chat", response_model=list[ChatMessage])  # Khai báo API đọc lịch sử.
-def chat_history(user: AuthenticatedUser, db: DbSession) -> list[Chat]:  # Chỉ truy vấn tin nhắn của người dùng trong token.
-    statement = select(Chat).where(Chat.user_id == user.id).order_by(Chat.id.desc()).limit(100)  # Chọn 100 tin nhắn mới nhất theo ID.
-    return list(reversed(db.scalars(statement).all()))  # Trả tin nhắn từ cũ đến mới để hiển thị.
+def chat_history(user: AuthenticatedUser, db: DbSession) -> list[ChatMessage]:  # Chỉ truy vấn tin nhắn của người dùng trong token.
+    statement = select(Chat).where(Chat.user_id == user.id).order_by(Chat.id.desc()).limit(CONSTANTS.CHAT_HISTORY_LIMIT)  # Chọn 100 tin nhắn mới nhất theo ID.
+    return chat_history_with_roles(list(reversed(db.scalars(statement).all())), user.id, db)  # Kiểm tra lại quyền PDF trước khi trả lịch sử.
 
 
 # Tra cứu PDF của tài khoản và lưu cặp tin nhắn vào SQLite.
@@ -167,7 +176,7 @@ def send_chat(data: ChatInput, user: AuthenticatedUser, db: DbSession) -> list[C
 
 app.include_router(uploads_router)  # Ưu tiên các tuyến PDF trước khi phục vụ bản build React.
 
-client_dist = SERVER_DIR.parent / "client" / "dist"  # Xác định thư mục chứa bản build React.
+client_dist = CONSTANTS.CLIENT_DIST_DIR  # Xác định thư mục chứa bản build React.
 if (client_dist / "index.html").is_file():  # Chỉ phục vụ tệp tĩnh sau khi đã build client.
     add_type("text/javascript", ".mjs")  # Đảm bảo trình duyệt nhận worker PDF là JavaScript module.
 

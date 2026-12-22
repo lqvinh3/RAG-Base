@@ -1,3 +1,4 @@
+import type { RoleId } from './roles'
 import { api, ApiError } from './api' // Dùng chung cách gọi và xử lý lỗi HTTP.
 
 export type SavedPdf = { // Thông tin PDF được xác nhận đã lưu trong SQLite.
@@ -8,6 +9,7 @@ export type SavedPdf = { // Thông tin PDF được xác nhận đã lưu trong 
   dung_luong: number // Dung lượng đã ghi vào đĩa.
   creteAt: string // Thời điểm lưu ở định dạng UTC.
   updateAt: string // Thời điểm cập nhật thông tin.
+  roles: RoleId[] // Các mã role đã lưu của PDF.
 } // Kết thúc kiểu dữ liệu PDF đã lưu.
 
 // Tiến độ từng PDF được trả về từ hàng chờ của máy chủ.
@@ -75,6 +77,11 @@ export async function fetchSavedPdf(id: number, token: string, signal: AbortSign
     throw new ApiError(error?.detail ?? 'Không mở được tệp PDF.', response.status) // Giữ mã HTTP cho xử lý phiên.
   } // Kết thúc xử lý lỗi.
   return response.blob()
+}
+
+// Lưu danh sách role của PDF thuộc tài khoản đang đăng nhập.
+export function savePdfRoles(id: number, roles: RoleId[], token: string, signal: AbortSignal) {
+  return api<SavedPdf>('/files/' + id + '/role', { method: 'PATCH', body: JSON.stringify({ roles }), signal }, token)
 }
 
 // Yêu cầu máy chủ xóa PDF theo ID trong danh sách của người dùng.

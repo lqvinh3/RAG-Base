@@ -8,6 +8,8 @@ import pymupdf
 from openrouter import OpenRouter
 from openrouter.errors import OpenRouterError, ResponseValidationError
 
+from constants.constants import CONSTANTS
+
 from .step_01_process_pdf_indent import read_page_numbers, write_json
 from .step_02_DanhGia_Evaluate_EachPagePDF import openrouter_client, read_page_image, response_text
 
@@ -52,9 +54,6 @@ Trả JSON có pages, mỗi phần tử gồm page và previous_parent_ids. Tr�
 Giữ nguyên các ID đã cho và chỉ trả quan hệ giữa các trang."""
 
 
-STRUCTURE_PREFIX = "STEP_03_structure_PDF_"
-MAX_STRUCTURE_REQUESTS = 20
-NODE_TYPES = ["van_ban", "phan", "chuong", "muc", "tieu_muc", "dieu", "khoan", "diem", "doan_van", "khac"]
 
 
 STRUCTURE_FORMAT = {
@@ -75,7 +74,7 @@ STRUCTURE_FORMAT = {
                 "node": {
                     "type": "object",
                     "properties": {
-                        "type": {"type": "string", "enum": NODE_TYPES},
+                        "type": {"type": "string", "enum": list(CONSTANTS.PDF_NODE_TYPES)},
                         "label": {"type": ["string", "null"]},
                         "text": {"type": "string"},
                         "children": {"type": "array", "items": {"$ref": "#/$defs/node"}},
@@ -143,7 +142,7 @@ def _parse_page_structure(answer: str, *, expected_page: int) -> dict:
         if (
             not isinstance(node, dict)
             or node.keys() != {"type", "label", "text", "children"}
-            or node["type"] not in NODE_TYPES
+            or node["type"] not in CONSTANTS.PDF_NODE_TYPES
             or (node["label"] is not None and not isinstance(node["label"], str))
             or not isinstance(node["text"], str)
             or not isinstance(node["children"], list)
@@ -323,7 +322,7 @@ async def read_structure_pdf(
                 previous_page = None
                 open_path = []
                 done = 0
-                for batch in batched(enumerate(page_numbers), MAX_STRUCTURE_REQUESTS):
+                for batch in batched(enumerate(page_numbers), CONSTANTS.MAX_OPENROUTER_REQUESTS):
                     # Dựng ảnh tuần tự rồi gửi tối đa 20 request trong cùng lô.
                     images = [
                         (page, pdf[index].get_pixmap(
@@ -387,7 +386,7 @@ async def step_03_structure_PDF(
         raise ValueError(f"{eva_path.name} cần có general_summary_all_page.text dạng chuỗi.")
 
     # Đặt tên theo thư mục tài liệu trước khi gọi hàm đọc ảnh từng trang.
-    output_path = pdf_path.with_name(f"{STRUCTURE_PREFIX}{pdf_path.parent.name}.json")
+    output_path = pdf_path.with_name(f"{CONSTANTS.STRUCTURE_PREFIX}{pdf_path.parent.name}.json")
     page_numbers = read_page_numbers(json.loads(indent_json.read_text(encoding="utf-8")))
     await read_structure_pdf(
         pdf_path, page_numbers=page_numbers, reference_summary=reference_summary,

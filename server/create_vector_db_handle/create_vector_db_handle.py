@@ -5,12 +5,13 @@ from logging import getLogger
 from pathlib import Path
 from threading import RLock
 
+from constants.constants import CONSTANTS
 from model.schemas import VectorDbJob
 
-from .step_01_process_pdf_indent import INDENT_JSON, INDENT_PDF, PROCESS_DIR, process_pdf_indent
-from .step_02_DanhGia_Evaluate_EachPagePDF import EVALUATION_FILE, step_02_DanhGia_Evaluate_EachPagePDF
-from .step_03_structure_PDF import STRUCTURE_PREFIX, step_03_structure_PDF
-from .step_04_flatten_json_to_store_vectorDB import OUTPUT_NAME, step_04_flatten_json_to_store_vectorDB
+from .step_01_process_pdf_indent import process_pdf_indent
+from .step_02_DanhGia_Evaluate_EachPagePDF import step_02_DanhGia_Evaluate_EachPagePDF
+from .step_03_structure_PDF import step_03_structure_PDF
+from .step_04_flatten_json_to_store_vectorDB import step_04_flatten_json_to_store_vectorDB
 from .step_05_save_vt_db_chromadb import read_vector_progress, save_vt_db_chromadb
 
 
@@ -19,12 +20,11 @@ vector_jobs_lock = RLock()
 jobs: dict[tuple[int, int], VectorDbJob] = {}
 # Chạy PyMuPDF tuần tự trong một luồng nền và giữ API phản hồi ngay.
 executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="vector-db")
-STEP_PERCENT = (0, 25, 50, 75, 80, 100)
 
 
 def _create_output_dir(stored_name: str) -> Path:
     """Tạo ngay thư mục kết quả theo tên tệp đã lưu."""
-    destination = PROCESS_DIR / Path(stored_name).stem
+    destination = CONSTANTS.VECTOR_PROCESS_DIR / Path(stored_name).stem
     if destination.is_symlink() or (destination.exists() and not destination.is_dir()):
         raise ValueError("Thư mục kết quả vector không hợp lệ.")
     destination.mkdir(parents=True, exist_ok=True)
@@ -33,14 +33,14 @@ def _create_output_dir(stored_name: str) -> Path:
 
 def _vector_checkpoint(stored_name: str) -> tuple[int, int | None, int | None]:
     """Đọc bước đã hoàn thành và số chunk đã lưu từ dữ liệu trên đĩa."""
-    destination = PROCESS_DIR / Path(stored_name).stem
+    destination = CONSTANTS.VECTOR_PROCESS_DIR / Path(stored_name).stem
     if destination.is_symlink():
         return 0, None, None
     artifacts = (
-        (INDENT_PDF, INDENT_JSON),
-        (EVALUATION_FILE,),
-        (f"{STRUCTURE_PREFIX}{destination.name}.json",),
-        (OUTPUT_NAME,),
+        (CONSTANTS.INDENT_PDF, CONSTANTS.INDENT_JSON),
+        (CONSTANTS.EVALUATION_FILE,),
+        (f"{CONSTANTS.STRUCTURE_PREFIX}{destination.name}.json",),
+        (CONSTANTS.FLATTEN_OUTPUT_NAME,),
     )
     # Các bước ghi file cuối bằng thay thế nguyên tử sau khi xử lý hoàn tất.
     for finished, names in enumerate(artifacts):
@@ -53,7 +53,7 @@ def _vector_checkpoint(stored_name: str) -> tuple[int, int | None, int | None]:
 
     # Step 04 tạo JSON. Step 05 hoàn tất khi tất cả chunk đã được đánh dấu sau khi lưu.
     try:
-        saved, total = read_vector_progress(destination / OUTPUT_NAME)
+        saved, total = read_vector_progress(destination / CONSTANTS.FLATTEN_OUTPUT_NAME)
     except (OSError, ValueError):
         return 4, None, None
     return (5 if saved == total else 4), saved, total
@@ -66,54 +66,59 @@ def completed_vector_step(stored_name: str) -> int:
 
 def _checkpoint_percent(step: int, saved: int | None = None, total: int | None = None) -> int:
     """Giữ mốc Step 01–03 và tính phần trăm Step 05 theo số chunk."""
+    start = CONSTANTS.VECTOR_STEP_PERCENT[step]
     if step == 4 and saved is not None and total:
-        return min(99, STEP_PERCENT[4] + 20 * saved // total)
-    return STEP_PERCENT[step]
+        end = CONSTANTS.VECTOR_STEP_PERCENT[5]
+        return min(end - 1, start + (end - start) * saved // total)
+    return start
 
 
 def create_vector_db_process(
-    pdf_path: Path, file_name: str, excluded_pages: set[int] | None, report: Callable[[int, str], None],
+    pdf_path: Path, file_id: int, excluded_pages: set[int] | None, report: Callable[[int, str], None],
 ) -> Path:
     """Mở một event loop cho công việc được gọi từ luồng nền đồng bộ."""
-    return asyncio.run(_create_vector_db_process(pdf_path, file_name, excluded_pages, report))
+    return asyncio.run(_create_vector_db_process(pdf_path, file_id, excluded_pages, report))
 
 
 async def _create_vector_db_process(
-    pdf_path: Path, file_name: str, excluded_pages: set[int] | None, report: Callable[[int, str], None],
+    pdf_path: Path, file_id: int, excluded_pages: set[int] | None, report: Callable[[int, str], None],
 ) -> Path:
     """Ghi kết quả tại chỗ và chạy tiếp từ bước đầu tiên còn thiếu."""
     destination = _create_output_dir(pdf_path.name)
     finished = completed_vector_step(pdf_path.name)
-    indent = destination / INDENT_JSON
-    evaluation = destination / EVALUATION_FILE
-    structure = destination / f"{STRUCTURE_PREFIX}{destination.name}.json"
-    output = destination / OUTPUT_NAME
+    indent = destination / CONSTANTS.INDENT_JSON
+    evaluation = destination / CONSTANTS.EVALUATION_FILE
+    structure = destination / f"{CONSTANTS.STRUCTURE_PREFIX}{destination.name}.json"
+    output = destination / CONSTANTS.FLATTEN_OUTPUT_NAME
+    percent = CONSTANTS.VECTOR_STEP_PERCENT
 
     # Step 01 khóa danh sách trang đã chọn khi ghi đủ cả PDF và JSON.
     if finished < 1:
         if excluded_pages is None:
             raise ValueError("Cần chọn trang trước khi thực hiện Step 01.")
-        report(0, "Đang phân cụm trang PDF")
+        report(percent[0], "Đang phân cụm trang PDF")
+        indent_range = percent[1] - percent[0] - 1
         process_pdf_indent(
             pdf_path, output_dir=destination, excluded_pages=excluded_pages,
-            on_page=lambda done, total: report(24 * done // total, f"Đã phân cụm {done}/{total} trang"),
+            on_page=lambda done, total: report(percent[0] + indent_range * done // total, f"Đã phân cụm {done}/{total} trang"),
         )
     if finished < 2:
-        report(25, "Đã xong Step 01. Đang đánh giá cấu trúc")
+        report(percent[1], "Đã xong Step 01. Đang đánh giá cấu trúc")
         await step_02_DanhGia_Evaluate_EachPagePDF(indent)
     if finished < 3:
-        report(50, "Đã xong Step 02. Đang đọc nội dung")
+        report(percent[2], "Đã xong Step 02. Đang đọc nội dung")
+        structure_range = percent[3] - percent[2] - 1
         await step_03_structure_PDF(
             indent, evaluation,
-            on_page=lambda done, total: report(50 + 24 * done // total, f"Đã đọc {done}/{total} trang"),
+            on_page=lambda done, total: report(percent[2] + structure_range * done // total, f"Đã đọc {done}/{total} trang"),
         )
     if finished < 4:
-        report(75, "Đã xong Step 03. Đang ghi Step 04")
-        step_04_flatten_json_to_store_vectorDB(structure, pdf_path=pdf_path, file_name=file_name)
+        report(percent[3], "Đã xong Step 03. Đang ghi Step 04")
+        step_04_flatten_json_to_store_vectorDB(structure, file_id=file_id)
     if finished < 5:
-        report(STEP_PERCENT[4], "Đang tạo embedding và lưu vào ChromaDB")
+        report(percent[4], "Đang tạo embedding và lưu vào ChromaDB")
         await save_vt_db_chromadb(
-            output,
+            output, file_id=file_id,
             on_progress=lambda saved, total: report(
                 _checkpoint_percent(4, saved, total), "Đang tạo embedding và lưu vào ChromaDB",
             ),
@@ -131,7 +136,7 @@ def is_vector_job_active(user_id: int, file_id: int) -> bool:
 def _completed_job(file_id: int, saved: int | None, total: int | None) -> VectorDbJob:
     """Tạo trạng thái hoàn tất sau khi các chunk được lưu vào ChromaDB."""
     return VectorDbJob(
-        fileId=file_id, status="completed", completedStep=5, percent=100,
+        fileId=file_id, status="completed", completedStep=5, percent=CONSTANTS.VECTOR_STEP_PERCENT[5],
         message="Đã lưu dữ liệu vector vào ChromaDB", savedChunks=saved, totalChunks=total,
     )
 
@@ -169,7 +174,7 @@ def forget_vector_job(user_id: int, file_id: int) -> None:
 
 
 def queue_vector_job(
-    user_id: int, file_id: int, pdf_path: Path, file_name: str, excluded_pages: set[int] | None,
+    user_id: int, file_id: int, pdf_path: Path, excluded_pages: set[int] | None,
 ) -> VectorDbJob | None:
     """Đưa lượt tạo mới hoặc tiếp tục vào hàng chờ và chặn lượt trùng."""
     key = (user_id, file_id)
@@ -181,12 +186,12 @@ def queue_vector_job(
             """Thay bản ghi tiến độ để luồng đọc luôn nhận dữ liệu nhất quán."""
             with vector_jobs_lock:
                 jobs[key] = VectorDbJob(
-                    fileId=file_id, status="running", completedStep=sum(point <= percent for point in STEP_PERCENT[1:]),
+                    fileId=file_id, status="running", completedStep=sum(point <= percent for point in CONSTANTS.VECTOR_STEP_PERCENT[1:]),
                     percent=percent, message=message,
                 )
 
         try:
-            create_vector_db_process(pdf_path, file_name, excluded_pages, report)
+            create_vector_db_process(pdf_path, file_id, excluded_pages, report)
         except Exception:
             logger.exception("Không hoàn tất xử lý vector cho PDF %s.", file_id)
             with vector_jobs_lock:

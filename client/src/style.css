@@ -147,6 +147,9 @@ h1 { font-size: clamp(1.55rem, 4vw, 2rem); letter-spacing: -0.035em; } /* Giữ 
 .account-bar-row { display: flex; align-items: center; min-height: calc(var(--account-bar-height) - 1px); padding: 0.28rem clamp(0.7rem, 2vw, 1.4rem); gap: 0.65rem; } /* Giữ thanh tài khoản gọn ở đầu trang. */
 .account-bar-session { margin-inline-start: auto; min-width: 0; display: flex; align-items: center; justify-content: end; gap: 0.65rem; } /* Căn danh tính và thao tác về góc phải. */
 .account-bar-session .button { flex-shrink: 0; } /* Giữ nút đăng xuất rõ trên màn hình nhỏ. */
+.account-identity { min-width: 0; }
+.account-identity .account-role-button { display: block; min-height: 2rem; max-width: 100%; padding: 0.2rem 0.3rem; text-align: start; overflow-wrap: anywhere; }
+.account-role-button:hover { color: var(--accent); }
 .account-identity, .account-guest { font-size: 0.9rem; overflow-wrap: anywhere; } /* Cho hiển thị đủ số điện thoại và vai trò. */
 .account-guest { color: var(--muted); } /* Phân biệt trạng thái chưa đăng nhập. */
 .account-bar-error { position: absolute; top: calc(100% + 0.35rem); right: 0.75rem; max-width: min(22rem, calc(100vw - 1.5rem)); padding: 0.55rem 0.75rem; background: var(--surface); border: 1px solid var(--border); border-radius: 0.5rem; } /* Báo khi đăng xuất chưa hoàn tất mà không dời menu. */
@@ -191,7 +194,8 @@ h1 { font-size: clamp(1.55rem, 4vw, 2rem); letter-spacing: -0.035em; } /* Giữ 
 .saved-pdf-list { list-style: none; padding: 0; margin: 0; display: grid; gap: 0.65rem; max-height: calc(100dvh - 12rem); overflow-y: auto; } /* Cuộn danh sách riêng khi nhiều tệp. */
 .saved-pdf { min-width: 0; padding: 0.75rem; border: 1px solid var(--border); border-radius: 0.65rem; background: var(--surface-inset); display: grid; gap: 0.45rem; } /* Tạo một nhóm rõ ràng cho từng PDF đã lưu. */
 .saved-pdf-header { display: flex; align-items: start; gap: 0.55rem; } /* Đặt số thứ tự cạnh tên tệp. */
-.saved-pdf-header h3 { flex: 1; min-width: 0; font-size: 0.96rem; line-height: 1.35; margin: 0; overflow-wrap: anywhere; } /* Cho tên tệp xuống dòng và chừa góc phải cho nút xóa. */
+.saved-pdf-title { flex: 1; min-width: 0; overflow-wrap: anywhere; } /* Cho tên tệp và danh sách role xuống dòng cạnh các nút. */
+.saved-pdf-title h3 { font-size: 0.96rem; line-height: 1.35; margin: 0; } /* Giữ tên tệp ngay trên dòng role. */
 .saved-pdf-header .button { flex: none; } /* Giữ nguyên kích thước nút xóa khi tên tệp dài. */
 .saved-order { color: var(--accent); font-weight: 700; font-variant-numeric: tabular-nums; } /* Làm rõ số thứ tự của tài liệu. */
 .saved-pdf-footer { display: flex; justify-content: space-between; align-items: end; gap: 0.55rem; flex-wrap: wrap; } /* Đặt ngày tạo bên dưới và nút xem ở góc. */

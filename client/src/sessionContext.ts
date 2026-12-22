@@ -1,5 +1,6 @@
 import { createContext, useContext } from 'react' // Khai báo và đọc phiên chung.
 import type { Session } from './api' // Dùng kiểu phiên do API trả.
+import type { RoleId } from './roles'
 
 export type AuthorizedRequest = <T>(run: (token: string, signal: AbortSignal) => Promise<T>, signal?: AbortSignal) => Promise<T> // Dùng một cơ chế xác thực cho yêu cầu riêng tư.
 type SessionContextValue = { // Khai báo phiên dùng chung cho các trang.
@@ -9,6 +10,7 @@ type SessionContextValue = { // Khai báo phiên dùng chung cho các trang.
   logoutError: string // Báo lỗi nếu chưa thể hoàn tất đăng xuất.
   authenticate: (mode: 'login' | 'register', body: string) => Promise<void> // Gửi biểu mẫu thông qua phiên chung.
   signOut: () => Promise<void> // Thu hồi phiên và xóa access token trong bộ nhớ.
+  saveAccountRoles: (roles: RoleId[], signal: AbortSignal) => Promise<void>
   request: AuthorizedRequest // Thực hiện API đã xác thực và thử làm mới một lần.
 } // Kết thúc kiểu trạng thái phiên.
 

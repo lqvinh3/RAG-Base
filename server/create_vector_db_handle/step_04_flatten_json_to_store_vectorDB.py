@@ -5,15 +5,15 @@ from pathlib import Path
 
 from openrouter.errors import OpenRouterError, ResponseValidationError
 
+from constants.constants import CONSTANTS
+
 # Dùng chung hàm ghi JSON và cấu hình OpenRouter của pipeline.
 from .step_01_process_pdf_indent import write_json
 from .step_02_DanhGia_Evaluate_EachPagePDF import openrouter_client, response_text
 
 
-# Tên file kết quả và các nhãn dùng khi phân loại.
-OUTPUT_NAME = "step_04_flatten_json_to_store_vectorDB.json"
+# Các nhãn dùng khi phân loại phần mở đầu.
 CATEGORIES = ["THU_TUC_CHUNG", "METADATA_VAN_BAN", "NOI_DUNG_CHINH"]
-HEADING_TYPES = {"van_ban", "phan", "chuong", "muc", "tieu_muc", "dieu"}
 
 # Phân biệt tên cơ quan đứng riêng với câu có ý nghĩa ban hành văn bản.
 PROMPT = """Phân loại từng đoạn đầu văn bản hành chính hoặc pháp luật Việt Nam theo các nhóm sau.
@@ -61,7 +61,7 @@ def PhanLoaiNodeDauTrang(texts: list[str]) -> dict:
         return {"danh_sach_nodes": []}
 
     # Lấy model văn bản từ key2.json và cấp index để đối chiếu từng đoạn.
-    client, model = openrouter_client("model", timeout_ms=120_000)
+    client, model = openrouter_client(CONSTANTS.CHAT_MODEL_FIELD, timeout_ms=CONSTANTS.OPENROUTER_SHORT_TIMEOUT_MS)
     segments = [{"index": index, "text": text} for index, text in enumerate(texts)]
 
     # Gửi các đoạn trong một yêu cầu và tự đóng client khi nhận xong phản hồi.
@@ -210,7 +210,7 @@ def _document_context(kept_nodes: list[dict], fallback_title: str) -> tuple[str,
     return summary + ".", short_name
 
 
-def _with_vector_rows(nodes: list[dict], result: dict, pdf_path: Path, file_name: str) -> dict:
+def _with_vector_rows(nodes: list[dict], result: dict, file_id: int) -> dict:
     """Thêm các hàng văn bản để đưa vào vector DB."""
     kept_nodes = _classified_nodes(result, "nodes_sach")
 
@@ -226,8 +226,8 @@ def _with_vector_rows(nodes: list[dict], result: dict, pdf_path: Path, file_name
     if any(remaining.values()):
         raise ValueError("danh_sach_nodes không khớp với phần mở đầu trong file Step 03.")
 
-    # Giữ tên hiển thị của tệp và đường dẫn tới PDF gốc trên máy chủ.
-    file_metadata = {"fileName": file_name, "pathFile": str(pdf_path)}
+    # Dùng khóa chính của fileUpload để tra lại tên và quyền trong SQLite.
+    file_metadata = {CONSTANTS.VECTOR_FILE_ID_KEY: file_id}
 
     # Hàng gốc dùng câu định danh hoặc tiêu đề đọc được từ cây.
     first_page = (nodes[0].get("page") or 1) if nodes else 1
@@ -242,8 +242,7 @@ def _with_vector_rows(nodes: list[dict], result: dict, pdf_path: Path, file_name
     if nodes or kept_nodes:
         rows.append({
             "id": root_id,
-            "isSaveVTFinish": False,
-            "isFinishSaveVtDB": False,
+            CONSTANTS.VECTOR_SAVED_FLAG: False,
             "text_to_vector": document_text,
             "metadata": {
                 "type": "root_doc",
@@ -266,7 +265,7 @@ def _with_vector_rows(nodes: list[dict], result: dict, pdf_path: Path, file_name
 
         # Dùng cả số mục và tiêu đề cha trong ngữ cảnh vector, ví dụ "2. MỤC ĐÍCH".
         reference_label = label.rstrip(".")
-        if label and children and node.get("type") in HEADING_TYPES:
+        if label and children and node.get("type") in CONSTANTS.PDF_HEADING_TYPES:
             title = node_text.removeprefix(f"{label} ").rstrip(":").rstrip()
             if title and title != label:
                 reference_label = f"{label} {title}"
@@ -278,8 +277,7 @@ def _with_vector_rows(nodes: list[dict], result: dict, pdf_path: Path, file_name
             context = f"[{reference}]" if reference else ""
             rows.append({
                 "id": len(rows) + 1,
-                "isSaveVTFinish": False,
-                "isFinishSaveVtDB": False,
+                CONSTANTS.VECTOR_SAVED_FLAG: False,
                 "text_to_vector": f"{context} {text}" if context else text,
                 "metadata": {
                     "topic": f"ref_node_id__{root_id}",
@@ -309,7 +307,7 @@ def _with_vector_rows(nodes: list[dict], result: dict, pdf_path: Path, file_name
     return updated
 
 
-def step_04_flatten_json_to_store_vectorDB(source: Path, *, pdf_path: Path, file_name: str) -> Path:
+def step_04_flatten_json_to_store_vectorDB(source: Path, *, file_id: int) -> Path:
     """Phân loại các node mở đầu và ghi luôn danh sách văn bản cho vector DB."""
     # Chỉ gửi các đoạn mở đầu đủ điều kiện cho model phân loại.
     nodes = _read_structure_nodes(source)
@@ -322,6 +320,6 @@ def step_04_flatten_json_to_store_vectorDB(source: Path, *, pdf_path: Path, file
     ]
 
     # Tạo danh sách text và ghi toàn bộ kết quả bằng một lần thay file.
-    output_path = source.with_name(OUTPUT_NAME)
-    write_json(output_path, _with_vector_rows(nodes, result, pdf_path, file_name))
+    output_path = source.with_name(CONSTANTS.FLATTEN_OUTPUT_NAME)
+    write_json(output_path, _with_vector_rows(nodes, result, file_id))
     return output_path
