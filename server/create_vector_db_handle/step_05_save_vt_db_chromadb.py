@@ -1,10 +1,12 @@
 import asyncio
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from hashlib import sha256
 from itertools import batched
 from math import isfinite
 from pathlib import Path
+from threading import RLock
 
 import chromadb
 from chromadb import Collection
@@ -18,6 +20,7 @@ from .step_01_process_pdf_indent import write_json
 from .step_02_DanhGia_Evaluate_EachPagePDF import openrouter_client
 
 
+chroma_lock = RLock()
 
 
 def vector_collection_name(file_key: str) -> str:
@@ -25,9 +28,13 @@ def vector_collection_name(file_key: str) -> str:
     return "pdf_" + sha256(file_key.encode("utf-8")).hexdigest()[:32]
 
 
-def open_chroma_store() -> chromadb.ClientAPI:
-    """Mở ChromaDB dùng chung cho bước lưu và tra cứu PDF."""
-    return chromadb.PersistentClient(path=str(CONSTANTS.CHROMA_DIR), settings=Settings(anonymized_telemetry=False))
+@contextmanager
+def open_chroma_store() -> Iterator[chromadb.ClientAPI]:
+    """Đóng kết nối sau mỗi lượt đọc hoặc ghi để giải phóng tệp chỉ mục trên Windows."""
+    with chroma_lock, chromadb.PersistentClient(
+        path=str(CONSTANTS.CHROMA_DIR), settings=Settings(anonymized_telemetry=False),
+    ) as store:
+        yield store
 
 
 def chroma_sqlite_path() -> Path:
@@ -212,31 +219,32 @@ async def save_vt_db_chromadb(
     )
     # Tên lưu trên đĩa phân biệt cả các PDF trùng tên hiển thị.
     file_key = source.parent.name
-    store = open_chroma_store()
-    collection = store.get_or_create_collection(
-        name=vector_collection_name(file_key), embedding_function=None,
-        metadata={"storedFile": file_key, "embeddingModel": model},
-    )
-    collection_metadata = collection.metadata or {}
-    if collection_metadata.get("storedFile") != file_key:
-        raise ValueError("Tên tài liệu không khớp với collection đã lưu.")
-    if collection_metadata.get("embeddingModel") != model:
-        raise ValueError("Model embedding trong key2.json khác model của collection đã lưu.")
-    ensure_collection_file_id(collection, file_id)
-
-    # Đối chiếu ChromaDB với JSON để khôi phục nếu dừng sau upsert nhưng trước khi ghi cờ.
+    collection_name = vector_collection_name(file_key)
     pending = []
     changed = False
-    for batch in batched(rows, CONSTANTS.MAX_OPENROUTER_REQUESTS):
-        records = collection.get(ids=[str(row["id"]) for row in batch], include=["documents"])
-        documents = dict(zip(records["ids"], records["documents"], strict=True))
-        for row in batch:
-            saved = documents.get(str(row["id"])) == row["text_to_vector"]
-            if row.get(CONSTANTS.VECTOR_SAVED_FLAG) is not saved:
-                row[CONSTANTS.VECTOR_SAVED_FLAG] = saved
-                changed = True
-            if not saved:
-                pending.append(row)
+    with open_chroma_store() as store:
+        collection = store.get_or_create_collection(
+            name=collection_name, embedding_function=None,
+            metadata={"storedFile": file_key, "embeddingModel": model},
+        )
+        collection_metadata = collection.metadata or {}
+        if collection_metadata.get("storedFile") != file_key:
+            raise ValueError("Tên tài liệu không khớp với collection đã lưu.")
+        if collection_metadata.get("embeddingModel") != model:
+            raise ValueError("Model embedding trong key2.json khác model của collection đã lưu.")
+        ensure_collection_file_id(collection, file_id)
+
+        # Đối chiếu ChromaDB với JSON để tiếp tục nếu dừng giữa lúc lưu và ghi cờ.
+        for batch in batched(rows, CONSTANTS.MAX_OPENROUTER_REQUESTS):
+            records = collection.get(ids=[str(row["id"]) for row in batch], include=["documents"])
+            documents = dict(zip(records["ids"], records["documents"], strict=True))
+            for row in batch:
+                saved = documents.get(str(row["id"])) == row["text_to_vector"]
+                if row.get(CONSTANTS.VECTOR_SAVED_FLAG) is not saved:
+                    row[CONSTANTS.VECTOR_SAVED_FLAG] = saved
+                    changed = True
+                if not saved:
+                    pending.append(row)
     if changed:
         write_json(source, report)
     saved_count = total - len(pending)
@@ -251,12 +259,13 @@ async def save_vt_db_chromadb(
             )
             ready = [(row, vector) for row, vector in zip(batch, results, strict=True) if isinstance(vector, list)]
             if ready:
-                collection.upsert(
-                    ids=[str(row["id"]) for row, _ in ready],
-                    embeddings=[vector for _, vector in ready],
-                    documents=[row["text_to_vector"] for row, _ in ready],
-                    metadatas=[{"chunkId": row["id"], **_chroma_metadata(row)} for row, _ in ready],
-                )
+                with open_chroma_store() as store:
+                    store.get_collection(collection_name, embedding_function=None).upsert(
+                        ids=[str(row["id"]) for row, _ in ready],
+                        embeddings=[vector for _, vector in ready],
+                        documents=[row["text_to_vector"] for row, _ in ready],
+                        metadatas=[{"chunkId": row["id"], **_chroma_metadata(row)} for row, _ in ready],
+                    )
                 # Đánh dấu và báo tiến độ sau khi ChromaDB xác nhận lưu.
                 for row, _ in ready:
                     row[CONSTANTS.VECTOR_SAVED_FLAG] = True

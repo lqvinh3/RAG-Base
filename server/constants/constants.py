@@ -103,11 +103,14 @@ class Constants:
     VECTOR_HIERARCHY_VERSION = 2
     CHROMA_BATCH_SIZE = 500
     MAX_VECTOR_HITS = 6
+    HEADING_DECISION_BATCH_SIZE = 64
+    HEADING_RELEVANCE_MIN = 0.5
 
     # Tên trường model trong cấu hình và giới hạn gọi OpenRouter.
     CHAT_MODEL_FIELD = "model"
     IMAGE_MODEL_FIELD = "modelReadImage"
     EMBEDDING_MODEL_FIELD = "modelEmbedding"
+    DECISION_MODEL_FIELD = "modelDecision1"
     MAX_OPENROUTER_REQUESTS = 20
     OPENROUTER_TIMEOUT_MS = 300_000
     OPENROUTER_SHORT_TIMEOUT_MS = 120_000

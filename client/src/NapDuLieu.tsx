@@ -321,7 +321,9 @@ export default function NapDuLieu() { // Điều phối luồng chọn, xem và 
           onClose={() => setRoleTarget(null)} onSave={(roles, signal) => updateFileRoles(roleTarget, roles, signal)} />
       )}
       {deleteTarget && !signingOut && activeLibrary && ( // Chỉ mở modal cho PDF của tài khoản đang hiển thị.
-        <ConfirmDialog question={'Bạn có muốn xóa file "' + deleteTarget.fileName + deleteTarget.extention + '" không?'} pending={deleting} error={deleteError} onCancel={() => setDeleteTarget(null)} onConfirm={confirmDelete} /> // Hỏi tên đầy đủ của tệp và chờ Có hoặc Không.
+        <ConfirmDialog question={'Bạn có muốn xóa file "' + deleteTarget.fileName + deleteTarget.extention + '" không?'}
+          description="Thao tác này sẽ xóa PDF và dữ liệu vector. Các câu trả lời đã lưu vẫn còn trong lịch sử chat."
+          pending={deleting} error={deleteError} onCancel={() => setDeleteTarget(null)} onConfirm={confirmDelete} /> // Chờ xác nhận trước khi xóa.
       )}{/* Kết thúc phần xác nhận xóa. */}
     </div> // Kết thúc bố cục hai cột.
   ) // Trả giao diện Nạp Dữ liệu.

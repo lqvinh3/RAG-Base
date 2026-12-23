@@ -63,6 +63,7 @@ class FileUploadRead(BaseModel):  # Phản hồi cho danh sách và tệp vừa 
     creteAt: str  # Thời điểm lưu để hiển thị dưới thông tin tệp.
     updateAt: str  # Thời điểm sửa thông tin gần nhất.
     roles: list[Role] = Field(validation_alias="role")  # Đọc từ cột role dạng text.
+    deletionPending: bool = Field(validation_alias="deletion_pending")  # Chờ dọn xong trước khi bỏ PDF khỏi danh sách.
 
     @field_validator("roles", mode="before")
     @classmethod

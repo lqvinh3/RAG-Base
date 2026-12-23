@@ -10,6 +10,7 @@ export type SavedPdf = { // Thông tin PDF được xác nhận đã lưu trong 
   creteAt: string // Thời điểm lưu ở định dạng UTC.
   updateAt: string // Thời điểm cập nhật thông tin.
   roles: RoleId[] // Các mã role đã lưu của PDF.
+  deletionPending: boolean // PDF đang chờ dọn dữ liệu sau khi xác nhận xóa.
 } // Kết thúc kiểu dữ liệu PDF đã lưu.
 
 // Tiến độ từng PDF được trả về từ hàng chờ của máy chủ.
@@ -86,5 +87,5 @@ export function savePdfRoles(id: number, roles: RoleId[], token: string, signal:
 
 // Yêu cầu máy chủ xóa PDF theo ID trong danh sách của người dùng.
 export async function deleteSavedPdf(id: number, token: string, signal: AbortSignal): Promise<void> { // Chờ xác nhận để cập nhật danh sách.
-  await api<void>('/files/' + id, { method: 'DELETE', signal }, token) // Đợi API xác nhận xóa PDF và bản ghi, giữ mọi phản hồi lỗi.
+  await api<void>('/files/' + id, { method: 'DELETE', signal }, token) // Đợi API xác nhận xóa xong PDF, chỉ mục và các bản ghi liên quan.
 } // Kết thúc thao tác xóa PDF.

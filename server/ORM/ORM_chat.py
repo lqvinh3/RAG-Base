@@ -1,4 +1,4 @@
-from sqlalchemy import CheckConstraint, ForeignKey, Index, String, Text  # Nhập kiểu cột và ràng buộc.
+from sqlalchemy import JSON, CheckConstraint, ForeignKey, Index, String, Text  # Nhập kiểu cột và ràng buộc.
 from sqlalchemy.orm import Mapped, mapped_column  # Nhập công cụ ánh xạ cột.
 
 from constants.constants import CONSTANTS  # Dùng chung vai trò tin nhắn với API và RAG.
@@ -19,3 +19,4 @@ class Chat(Timestamps, Base):  # Ánh xạ từng tin nhắn vào bảng chat.
     role: Mapped[str] = mapped_column(String(4))  # Vai trò a.i hoặc user.
     text_chat: Mapped[str] = mapped_column(Text)  # Nội dung văn bản của tin nhắn.
     source_file_ids: Mapped[str | None] = mapped_column(Text)  # ID PDF dùng để kiểm tra lại quyền khi đọc lịch sử.
+    archived_source_roles: Mapped[dict[str, str] | None] = mapped_column(JSON(none_as_null=True))  # Vai trò của các nguồn đã ghi vào lịch sử chat.

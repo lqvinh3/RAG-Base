@@ -53,7 +53,7 @@ export default function Chat() { // Router chỉ dựng trang này sau khi xác 
     setError('') // Xóa lỗi của lần gửi trước.
     try { // Gửi dữ liệu với phiên dùng chung.
       const body = JSON.stringify({ text_chat: text }) // Chỉ gửi nội dung, máy chủ tự tìm chủ sở hữu.
-      const received = await request((token, signal) => api<Message[]>('/chat', { method: 'POST', body, signal }, token)) // Chờ máy chủ lưu cả hai tin nhắn.
+      const received = await request((token, signal) => api<Message[]>('/chat', { method: 'POST', body, signal }, token)) // Nhận các tin nhắn hoặc thông báo khi câu hỏi bị chặn.
       setMessages((previous) => [...previous, ...received].slice(-100)) // Hiển thị tối đa 100 tin nhắn gần nhất.
       setDraft('') // Dọn nội dung sau khi gửi thành công.
     } catch (reason) { // Bỏ qua nếu yêu cầu vừa bị hủy khi đăng xuất.

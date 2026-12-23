@@ -83,9 +83,13 @@ def _apply_schema(connection: Connection) -> None:
     chat_columns = {column["name"] for column in inspect(connection).get_columns("chat")}
     if "source_file_ids" not in chat_columns:
         connection.exec_driver_sql("ALTER TABLE chat ADD COLUMN source_file_ids TEXT")
+    if "archived_source_roles" not in chat_columns:
+        connection.exec_driver_sql("ALTER TABLE chat ADD COLUMN archived_source_roles JSON")
     file_columns = {column["name"] for column in inspect(connection).get_columns("fileUpload")}
     if "role" not in file_columns:
         connection.exec_driver_sql("ALTER TABLE fileUpload ADD COLUMN role TEXT NOT NULL DEFAULT ''")
+    if "deletion_segment_ids" not in file_columns:
+        connection.exec_driver_sql("ALTER TABLE fileUpload ADD COLUMN deletion_segment_ids JSON")
 
 
 # Tạo bảng từ mã ORM và chuẩn bị khóa JWT dùng qua các lần khởi động.

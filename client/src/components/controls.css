@@ -27,7 +27,7 @@
 .confirm-dialog { width: min(27rem, calc(100% - 2rem)); padding: 1.35rem; border: 1px solid var(--border); border-radius: 1rem; background: var(--surface); color: var(--text); box-shadow: 0 14px 45px #0008; } /* Căn modal theo kích thước màn hình. */
 .confirm-dialog::backdrop { background: #0009; } /* Làm tối trang khi chờ xác nhận. */
 .confirm-dialog h2 { margin: 0; font-size: 1.1rem; line-height: 1.45; overflow-wrap: anywhere; } /* Cho câu hỏi và tên tệp dài xuống dòng. */
-.confirm-dialog .error { margin-top: 0.75rem; } /* Giữ lỗi ngay trong modal khi cần thử lại. */
+.confirm-dialog p { margin-top: 0.75rem; } /* Giữ lỗi ngay trong modal khi cần thử lại. */
 .role-dialog-options { display: grid; gap: 0.65rem; margin-top: 1rem; } /* Tách các lựa chọn role theo hàng. */
 .checkbox { display: flex; align-items: center; gap: 0.5rem; cursor: pointer; } /* Nối checkbox với nhãn dễ bấm. */
 .checkbox input { margin: 0; accent-color: var(--action); } /* Dùng màu nhấn của giao diện. */

@@ -1,21 +1,31 @@
 import re  # Chuẩn hóa tên dùng để ghi tệp trên máy chủ.
+from contextlib import ExitStack, closing
 from datetime import datetime, timedelta, timezone  # Sinh tên tệp theo mốc UTC và xử lý trùng mili giây.
 from logging import getLogger  # Ghi lỗi dọn tệp tạm trên máy chủ.
 from pathlib import Path  # Thao tác với thư mục PDF và tệp tạm.
+from shutil import rmtree
+from sqlite3 import Error as SQLiteError, connect
 from tempfile import NamedTemporaryFile  # Tạo tệp tạm riêng cho từng lượt tải.
 
+from uuid import UUID
+
+from chromadb.errors import ChromaError, NotFoundError
 from fastapi import APIRouter, HTTPException, Query, Request, Response  # Khai báo các API và phản hồi PDF.
 from fastapi.concurrency import run_in_threadpool  # Tách xử lý PDF và SQLite khỏi vòng lặp HTTP.
 from fastapi.responses import FileResponse  # Trả PDF theo luồng thay vì giữ cả tệp trong bộ nhớ.
 from pypdf import PdfReader  # Đọc PDF và xác minh số trang trên máy chủ.
 from pypdf.errors import PdfReadError  # Nhận biết PDF hỏng hoặc không đọc được.
-from sqlalchemy import delete, select  # Đọc và xóa bản ghi theo tài khoản.
+from sqlalchemy import func, select  # So sánh tên tệp và đọc bản ghi.
 from sqlalchemy.exc import SQLAlchemyError  # Xử lý lỗi giao dịch SQLite.
 from sqlalchemy.orm import Session  # Khai báo kiểu phiên SQLite.
 
 from auth import AuthenticatedUser, DbSession  # Lấy chủ sở hữu từ JWT hợp lệ.
+from chat_with_rag_handle.chat_handle import archive_file_chat_sources
 from create_vector_db_handle.create_vector_db_handle import (
-    completed_vector_step, forget_vector_job, is_vector_job_active, list_vector_jobs, queue_vector_job, vector_jobs_lock,
+    forget_vector_job, is_vector_job_active, list_vector_jobs, queue_vector_job, vector_jobs_lock,
+)
+from create_vector_db_handle.step_05_save_vt_db_chromadb import (
+    chroma_lock, chroma_sqlite_path, chroma_store_exists, open_chroma_store, vector_collection_name,
 )
 from constants.constants import CONSTANTS  # Dùng tham số và đường dẫn PDF chung.
 from model.roles import format_roles
@@ -45,23 +55,38 @@ def read_page_count(path: Path) -> int:  # Xác minh tệp thực sự là PDF c
         raise HTTPException(422, "Không đọc được số trang của tệp PDF này.") from error  # Trả lỗi mà không lưu thông tin.
 
 
+def _reject_duplicate_pdf(db: Session, original: str) -> None:
+    """Chặn cặp tên gốc và đuôi PDF đã có trong fileUpload."""
+    duplicate = select(FileUpload.id).where(
+        FileUpload.fileName == original,
+        func.lower(FileUpload.extention) == CONSTANTS.PDF_EXTENSION,
+    ).limit(1)
+    if db.scalar(duplicate) is not None:
+        raise HTTPException(409, "File đã tồn tại. Hãy chọn file khác.")
+
+
 # Chuyển tệp tạm sang tên chính thức và ghi bản ghi cùng chủ sở hữu.
 def store_file(staged: Path, original: str, byte_count: int, user_id: int, db: Session) -> FileUpload:  # Hoàn tất hai bước lưu.
     pages = read_page_count(staged)  # Tính số trang trước khi cấp tên chính thức.
     safe_stem = re.sub(r"[^\w -]", "_", original).strip(" _-")[:80].rstrip() or "tai_lieu"  # Loại ký tự đường dẫn và giới hạn tên trên đĩa.
     moment = datetime.now(timezone.utc)  # Dùng chung một thời điểm cho tên tệp và SQLite.
-    while True:  # Tìm tên chưa bị lượt tải khác dùng cùng mili giây.
-        stamped = format_stamp(moment)  # Tạo hậu tố thời gian theo đúng định dạng.
-        stored_name = f"{safe_stem}__U_{user_id}_{stamped}{CONSTANTS.PDF_EXTENSION}"  # Ghép tên an toàn, mã người dùng và thời điểm.
-        destination = CONSTANTS.UPLOAD_DIR / stored_name  # Chỉ ghi vào thư mục PDF của máy chủ.
-        try:  # Giành quyền dùng tên bằng cách tạo tệp độc quyền.
-            with destination.open("xb"):  # Không ghi đè một tệp đã tồn tại.
-                pass  # Chỉ giữ chỗ tên trước khi đổi tên tệp tạm.
-            break  # Dùng tên đã giữ chỗ thành công.
-        except FileExistsError:  # Tên bị trùng khi tải nhiều tệp cùng lúc.
-            moment += timedelta(milliseconds=1)  # Tiến thêm một mili giây rồi thử lại.
+    destination: Path | None = None  # Chỉ dọn tên mà lượt tải này đã giữ chỗ.
+    try:
+        # Khóa ghi từ lúc kiểm tra lại đến khi lưu để hai lượt tải đồng thời không cùng tạo bản ghi.
+        db.rollback()
+        db.connection().exec_driver_sql("BEGIN IMMEDIATE")
+        _reject_duplicate_pdf(db, original)
+        while True:  # Tìm tên lưu chưa bị dùng cùng mili giây.
+            stamped = format_stamp(moment)
+            stored_name = f"{safe_stem}__U_{user_id}_{stamped}{CONSTANTS.PDF_EXTENSION}"
+            candidate = CONSTANTS.UPLOAD_DIR / stored_name
+            try:
+                with candidate.open("xb"):  # Giữ chỗ tên mà không ghi đè tệp hiện tại.
+                    destination = candidate
+                break
+            except FileExistsError:
+                moment += timedelta(milliseconds=1)
 
-    try:  # Dọn tệp chính thức nếu thao tác ghi SQLite không hoàn tất.
         staged.replace(destination)  # Đổi tên nguyên tử trong cùng thư mục lưu.
         record = FileUpload(  # Tạo bản ghi gắn với người dùng trong access token.
             userID=user_id, pathFile=f"{CONSTANTS.UPLOAD_FOLDER_NAME}/{stored_name}", pages=pages,  # Lưu chủ sở hữu, vị trí và số trang.
@@ -74,7 +99,8 @@ def store_file(staged: Path, original: str, byte_count: int, user_id: int, db: S
         try:  # Luôn thử dọn tệp dù SQLite không hoàn tất rollback.
             db.rollback()  # Hủy giao dịch đang ghi.
         finally:  # Thực hiện bước dọn tệp trên đĩa.
-            destination.unlink(missing_ok=True)  # Xóa tệp do chính lượt tải này tạo ra.
+            if destination is not None:
+                destination.unlink(missing_ok=True)  # Xóa tệp do chính lượt tải này tạo ra.
         raise  # Giữ lỗi ban đầu để FastAPI báo thất bại.
     return record  # Trả bản ghi đã được lưu.
 
@@ -88,6 +114,8 @@ async def upload_pdf(request: Request, user: AuthenticatedUser, db: DbSession, f
         raise HTTPException(422, "Tên tệp PDF không hợp lệ.")  # Trả lỗi trước khi tạo tệp tạm.
     if request.headers.get("content-length", "").isdecimal() and int(request.headers["content-length"]) > CONSTANTS.MAX_PDF_BYTES:  # Kiểm tra sớm khi có dung lượng.
         raise HTTPException(413, f"Tệp vượt quá giới hạn {CONSTANTS.MAX_PDF_MIB} MiB.")  # Từ chối trước khi ghi đĩa.
+    original = fileName[:-len(CONSTANTS.PDF_EXTENSION)]
+    await run_in_threadpool(_reject_duplicate_pdf, db, original)  # Báo sớm trước khi ghi tệp tạm.
     CONSTANTS.UPLOAD_DIR.mkdir(parents=True, exist_ok=True)  # Tạo thư mục tài liệu khi tải lần đầu.
     staged: Path | None = None  # Ghi nhớ chính xác tệp tạm của yêu cầu này.
     size = 0  # Đếm số byte thực tế nhận được.
@@ -99,7 +127,7 @@ async def upload_pdf(request: Request, user: AuthenticatedUser, db: DbSession, f
                 if size > CONSTANTS.MAX_PDF_BYTES:  # Giới hạn cả những yêu cầu không gửi Content-Length.
                     raise HTTPException(413, f"Tệp vượt quá giới hạn {CONSTANTS.MAX_PDF_MIB} MiB.")  # Dừng ghi khi tệp quá lớn.
                 pending.write(chunk)  # Ghi trực tiếp xuống đĩa.
-        return await run_in_threadpool(store_file, staged, fileName[:-len(CONSTANTS.PDF_EXTENSION)], size, user.id, db)  # Xác minh PDF, ghi để SQLite xác nhận và trả metadata.
+        return await run_in_threadpool(store_file, staged, original, size, user.id, db)  # Xác minh PDF, ghi để SQLite xác nhận và trả metadata.
     finally:  # Dọn phần tạm khi thành công, lỗi hoặc ngắt kết nối.
         if staged is not None:  # Kiểm tra lượt tải đã tạo tệp tạm.
             staged.unlink(missing_ok=True)  # Khi thành công, tệp đã được đổi sang tên chính thức.
@@ -117,6 +145,8 @@ def owned_upload(file_id: int, user_id: int, db: Session) -> FileUpload:
     record = db.scalar(select(FileUpload).where(FileUpload.id == file_id, FileUpload.userID == user_id))
     if record is None:  # Dùng cùng phản hồi cho tệp không tồn tại và tệp của người khác.
         raise HTTPException(404, "Không tìm thấy tệp PDF.")  # Không tiết lộ tệp của tài khoản khác.
+    if record.deletion_pending:
+        raise HTTPException(409, "PDF đang chờ xóa. Hãy hoàn tất thao tác xóa.")
     return record
 
 
@@ -132,7 +162,9 @@ def upload_path(record: FileUpload) -> Path:
 @router.get("/vector-db", response_model=list[VectorDbJob])
 def vector_db_status(user: AuthenticatedUser, db: DbSession) -> list[VectorDbJob]:
     """Đọc tiến độ xử lý của tài khoản cho thư viện PDF."""
-    files = db.execute(select(FileUpload.id, FileUpload.fileNameStore).where(FileUpload.userID == user.id)).tuples().all()
+    files = db.execute(select(FileUpload.id, FileUpload.fileNameStore).where(
+        FileUpload.userID == user.id, FileUpload.deletion_segment_ids.is_(None),
+    )).tuples().all()
     return list_vector_jobs(user.id, files)
 
 
@@ -148,32 +180,38 @@ def update_upload_roles(file_id: int, data: RoleSelection, user: AuthenticatedUs
     # Giữ cùng khóa với thao tác xóa để bản ghi còn tồn tại khi lưu.
     with vector_jobs_lock:
         record = owned_upload(file_id, user.id, db)
-        record.role = format_roles(data.roles)
-        db.commit()
+        new_role = format_roles(data.roles)
+        if new_role != record.role:
+            archive_file_chat_sources(record, db)
+            record.role = new_role
+            db.commit()
     return record
 
 
 @router.post("/{file_id}/vector-db", status_code=202, response_model=VectorDbJob)
 def start_vector_db(file_id: int, data: CreateVectorDb, user: AuthenticatedUser, db: DbSession) -> VectorDbJob:
     """Xác minh PDF và các trang bị loại trước khi đưa vào hàng chờ."""
-    record = owned_upload(file_id, user.id, db)
-    file_name = record.fileName + record.extention
-    if data.fileName != file_name:
-        raise HTTPException(409, "Tên tệp gửi lên không khớp với PDF đã lưu.")
+    # Xác minh bản ghi và đưa vào hàng chờ trong cùng khóa với thao tác xóa.
+    with vector_jobs_lock:
+        record = owned_upload(file_id, user.id, db)
+        file_name = record.fileName + record.extention
+        if data.fileName != file_name:
+            raise HTTPException(409, "Tên tệp gửi lên không khớp với PDF đã lưu.")
 
-    excluded = set(data.excludedPages)
-    if any(page > record.pages for page in excluded):
-        raise HTTPException(422, "Số trang cần bỏ qua vượt quá số trang của PDF.")
-    if len(excluded) == record.pages:
-        raise HTTPException(422, "Hãy giữ ít nhất một trang để xử lý.")
+        excluded = set(data.excludedPages)
+        if any(page > record.pages for page in excluded):
+            raise HTTPException(422, "Số trang cần bỏ qua vượt quá số trang của PDF.")
+        if len(excluded) == record.pages:
+            raise HTTPException(422, "Hãy giữ ít nhất một trang để xử lý.")
 
-    return _queue_owned_pdf(record, excluded)
+        return _queue_owned_pdf(record, excluded)
 
 
 @router.post("/{file_id}/vector-db/resume", status_code=202, response_model=VectorDbJob)
 def resume_vector_db(file_id: int, user: AuthenticatedUser, db: DbSession) -> VectorDbJob:
     """Tiếp tục từ các file đã lưu của PDF thuộc tài khoản hiện tại."""
-    return _queue_owned_pdf(owned_upload(file_id, user.id, db), None)
+    with vector_jobs_lock:
+        return _queue_owned_pdf(owned_upload(file_id, user.id, db), None)
 
 
 def _queue_owned_pdf(record: FileUpload, excluded: set[int] | None) -> VectorDbJob:
@@ -197,64 +235,101 @@ def view_upload(file_id: int, user: AuthenticatedUser, db: DbSession) -> FileRes
     return FileResponse(upload_path(record), media_type=CONSTANTS.PDF_TYPE, filename=record.fileName + record.extention, content_disposition_type="inline")
 
 
-# Xóa bản ghi của chủ sở hữu và đưa PDF ra khỏi nơi lưu sau khi xác nhận giao dịch.
-@router.delete("/{file_id}", status_code=204, response_class=Response)  # Trả phản hồi rỗng khi xóa thành công.
-def delete_upload(file_id: int, user: AuthenticatedUser, db: DbSession) -> Response:  # Chỉ nhận ID PDF từ trình duyệt.
-    # Giữ cùng khóa với hàng chờ để PDF đang được xử lý không bị xóa.
+def _remove_directory(root: Path, name: str) -> None:
+    """Xóa đúng thư mục con của PDF hoặc chỉ mục ChromaDB đã được xác định."""
+    root = root.resolve()
+    target = root / name
+    if target.parent != root or target.resolve() != target or target.is_symlink() or target.is_junction():
+        raise OSError("Thư mục cần xóa không nằm trong vùng lưu dữ liệu.")
+    try:
+        rmtree(target)
+    except FileNotFoundError:
+        pass  # Lần trước đã dọn thư mục này.
+
+
+def _delete_pdf_vectors(record: FileUpload, db: Session) -> None:
+    """Xóa collection qua ChromaDB và dọn các tệp chỉ mục còn lại."""
+    file_key = Path(record.fileNameStore).stem
+    collection_name = vector_collection_name(file_key)
+    with chroma_lock:
+        with ExitStack() as resources:
+            store = resources.enter_context(open_chroma_store()) if chroma_store_exists() else None
+            collection = None
+            if store is not None:
+                try:
+                    collection = store.get_collection(collection_name, embedding_function=None)
+                except NotFoundError:
+                    pass  # Chưa lập chỉ mục hoặc collection đã được xóa ở lần trước.
+
+            segment_ids = set(record.deletion_segment_ids or [])
+            if collection is not None:
+                metadata = collection.metadata or {}
+                if metadata.get("storedFile") != file_key or metadata.get(CONSTANTS.VECTOR_FILE_ID_KEY, record.id) != record.id:
+                    raise ValueError("Collection không khớp với bản ghi PDF.")
+
+                # Ghi nhớ thư mục chỉ mục trước khi ChromaDB xóa liên kết của nó trong SQLite.
+                uri = chroma_sqlite_path().resolve().as_uri() + "?mode=ro"
+                with closing(connect(uri, uri=True)) as chroma_db:
+                    rows = chroma_db.execute(
+                        "SELECT id FROM segments WHERE collection = ? AND scope = 'VECTOR'",
+                        (str(collection.id),),
+                    )
+                    segment_ids.update(str(UUID(segment_id)) for (segment_id,) in rows)
+
+            # Giữ trạng thái chờ xóa để lần sau tiếp tục dọn dù collection đã biến mất.
+            record.deletion_segment_ids = sorted(segment_ids)
+            db.commit()
+            if collection is not None and store is not None:
+                store.delete_collection(collection_name)
+
+        # Đóng client trước khi xóa HNSW khỏi đĩa để Windows nhả tệp đang mở.
+        for segment_id in segment_ids:
+            _remove_directory(CONSTANTS.CHROMA_DIR, str(UUID(segment_id)))
+
+
+@router.delete("/{file_id}", status_code=204, response_class=Response)
+def delete_upload(file_id: int, user: AuthenticatedUser, db: DbSession) -> Response:
+    """Dọn dữ liệu của PDF thuộc chủ sở hữu và xác nhận sau khi xóa xong."""
     with vector_jobs_lock:
         if is_vector_job_active(user.id, file_id):
             raise HTTPException(409, "Hãy chờ xử lý vector xong rồi xóa PDF.")
-        stored_name = db.scalar(select(FileUpload.fileNameStore).where(FileUpload.id == file_id, FileUpload.userID == user.id))
-        if stored_name is not None and completed_vector_step(stored_name):
-            raise HTTPException(409, "PDF đã có kết quả Step 01 và được giữ để tiếp tục xử lý.")
-        response = delete_owned_upload(file_id, user.id, db)
+        delete_owned_upload(file_id, user.id, db)
         forget_vector_job(user.id, file_id)
-        return response
+    return Response(status_code=204)
 
 
-def delete_owned_upload(file_id: int, user_id: int, db: Session) -> Response:
-    """Xóa PDF và khôi phục tệp nếu giao dịch không thành công."""
-    root = CONSTANTS.UPLOAD_DIR.resolve()  # Xác định thư mục PDF trước khi thao tác trên đĩa.
-    staged = root / f".delete-{user_id}-{file_id}.tmp"  # Dùng cùng tên tạm nếu chủ sở hữu cần thử lại.
-    restore_target = None  # Giữ tên gốc nếu cần phục hồi PDF khi ghi SQLite thất bại.
-    try:  # Giữ giao dịch mở trong lúc đưa tệp khỏi tên chính thức.
-        command = delete(FileUpload).where(FileUpload.id == file_id, FileUpload.userID == user_id)  # Khóa ghi SQLite và lọc theo chủ sở hữu.
-        stored_name = db.execute(command.returning(FileUpload.fileNameStore)).scalar_one_or_none()  # Lấy tên trên đĩa từ chính bản ghi bị xóa.
-        if stored_name is None and not staged.is_file():  # Chỉ thử dọn tệp tạm gắn với đúng tài khoản.
-            raise HTTPException(404, "Không tìm thấy tệp PDF.")  # Giữ riêng tư thông tin của tài khoản khác.
-        if staged.is_symlink() or staged.is_dir():  # Chỉ thao tác với tệp tạm do máy chủ tạo.
-            raise OSError("Đường dẫn tạm của PDF không hợp lệ.")  # Dừng nếu đường dẫn trỏ sai loại tệp.
-        if stored_name is not None:  # Lượt xóa này có bản ghi PDF trong SQLite.
-            name = CONSTANTS.STORED_PDF_NAME.fullmatch(stored_name)  # Kiểm tra tên có đúng định dạng lưu trên máy chủ.
-            if name is None or name[1] != str(user_id):  # Đối chiếu userID trong tên với tài khoản đăng nhập.
-                raise HTTPException(409, "Tên tệp trên máy chủ không khớp với tài khoản của bạn.")  # Dừng trước khi đụng tới tệp trên đĩa.
-            target = root / stored_name  # Mở đúng đường dẫn từ bản ghi đã kiểm tra.
-            if target.parent != root or target.is_symlink() or target.is_dir():  # Giới hạn thao tác trong thư mục PDF.
-                raise OSError("Đường dẫn lưu PDF không hợp lệ.")  # Giữ bản ghi nếu vị trí lưu sai.
-            if staged.is_file():  # Lượt xóa trước đã chuyển tên nhưng chưa ghi SQLite.
-                if target.exists():  # Kiểm tra tránh ghi đè khi cả hai tệp cùng tồn tại.
-                    raise OSError("Tệp gốc và tệp tạm cùng tồn tại.")  # Giữ cả hai tệp để kiểm tra.
-                restore_target = target  # Có thể phục hồi từ tên tạm đang có.
-            else:  # Lượt xóa mới cần chuyển PDF sang tên tạm.
-                try:  # Giữ khả năng phục hồi tệp nếu SQLite không ghi được.
-                    target.rename(staged)  # Đưa PDF ra khỏi tên mà API phục vụ.
-                    restore_target = target  # Ghi lại tên gốc sau khi chuyển thành công.
-                except FileNotFoundError:  # Xử lý bản ghi cũ có tệp đã thất lạc.
-                    pass  # Tiếp tục xóa metadata của tệp đã mất.
-        db.commit()  # Xác nhận xóa bản ghi sau khi PDF đã rời vị trí chính thức.
-    except Exception as error:  # Phục hồi tệp và bản ghi nếu một bước chưa hoàn tất.
-        try:  # Giữ khóa ghi trong lúc trả lại tên PDF.
-            if restore_target is not None:  # Chỉ phục hồi tệp đã được chuyển đi.
-                staged.rename(restore_target)  # Đưa PDF về tên gốc trước khi nhả giao dịch.
-        finally:  # Luôn kết thúc giao dịch đang mở.
-            db.rollback()  # Giữ nguyên bản ghi khi không thể hoàn tất thao tác.
-        if isinstance(error, (OSError, SQLAlchemyError)):  # Báo lỗi đĩa hoặc SQLite bằng thông báo của ứng dụng.
-            logger.exception("Không thể xóa bản ghi hoặc di chuyển PDF %s.", file_id)  # Giữ chi tiết để kiểm tra trên máy chủ.
-            raise HTTPException(500, "Không xóa được tệp PDF. Hãy thử lại.") from error  # Cho phép thử lại từ hộp thoại.
-        raise  # Giữ các lỗi HTTP đã được xác định.
-    try:  # Dọn nội dung PDF khỏi đĩa trước khi xác nhận thành công.
-        staged.unlink(missing_ok=True)  # Xóa tệp tạm của tài khoản và ID này.
-    except OSError as error:  # Cho phép chủ sở hữu thử lại bước xóa tệp tạm.
-        logger.exception("Chưa dọn được tệp PDF tạm %s.", staged)  # Ghi rõ tệp còn cần dọn trên máy chủ.
-        raise HTTPException(500, "Chưa xóa được nội dung PDF trên máy chủ. Hãy thử lại.") from error  # Giữ dòng PDF trên giao diện đến khi xóa xong.
-    return Response(status_code=204)  # Báo giao diện bỏ PDF khỏi danh sách.
+def delete_owned_upload(file_id: int, user_id: int, db: Session) -> None:
+    """Dọn SQLite, ChromaDB và tệp đã tạo, cho phép thử lại nếu lỗi giữa chừng."""
+    root = CONSTANTS.UPLOAD_DIR.resolve()
+    staged = root / f".delete-{user_id}-{file_id}.tmp"
+    try:
+        record = db.scalar(select(FileUpload).where(FileUpload.id == file_id, FileUpload.userID == user_id))
+        if staged.is_symlink() or staged.is_junction() or staged.is_dir():
+            raise OSError("Đường dẫn tạm của PDF không hợp lệ.")
+        if record is None:
+            # Hỗ trợ những lượt xóa cũ đã xóa bản ghi nhưng còn tệp tạm.
+            if staged.is_file():
+                staged.unlink()
+                return
+            raise HTTPException(404, "Không tìm thấy tệp PDF.")
+
+        name = CONSTANTS.STORED_PDF_NAME.fullmatch(record.fileNameStore)
+        if name is None or name[1] != str(user_id):
+            raise HTTPException(409, "Tên tệp trên máy chủ không khớp với tài khoản của bạn.")
+        target = root / record.fileNameStore
+        if target.parent != root or target.resolve() != target or target.is_symlink() or target.is_junction() or target.is_dir():
+            raise OSError("Đường dẫn lưu PDF không hợp lệ.")
+
+        _delete_pdf_vectors(record, db)
+        _remove_directory(CONSTANTS.VECTOR_PROCESS_DIR, target.stem)
+        target.unlink(missing_ok=True)
+        staged.unlink(missing_ok=True)
+
+        # Giữ nguyên câu trả lời và lưu vai trò của nguồn trước khi xóa bản ghi tải lên.
+        archive_file_chat_sources(record, db)
+        db.delete(record)
+        db.commit()
+    except (OSError, ChromaError, SQLiteError, SQLAlchemyError, ValueError) as error:
+        db.rollback()
+        logger.exception("Chưa dọn xong dữ liệu của PDF %s.", file_id)
+        raise HTTPException(500, "Chưa xóa xong tài liệu và dữ liệu liên quan. Hãy thử lại.") from error

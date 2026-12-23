@@ -2,7 +2,8 @@ langgraph>=1.0,<2
 langchain>=1.0,<2 # Ghép các bước tạo câu trả lời RAG.
 langchain-openai>=1.0,<2
 langchain-chroma>=1.0,<2 # Truy vấn các collection PDF đã lập chỉ mục.
-openrouter>=1.3,<2 # Gọi chat model bằng SDK OpenRouter.
+openrouter>=1.3.310,<2 # Dùng API chat và Decisions của OpenRouter.
+httpx>=0.27,<1 # Nhận lỗi kết nối để tiếp tục tra cứu bằng vector.
 python-dotenv>=1.0,<2
 pydantic>=2.11,<3
 
@@ -16,4 +17,4 @@ limits>=5,<6
 secure>=2.0.1,<3
 pypdf>=7.0,<8 # Kiểm tra tệp PDF và đếm số trang trên máy chủ.
 PyMuPDF>=1.26,<2 # Đọc tọa độ và vẽ dấu kiểm tra cho PDF.
-chromadb>=1.1,<2 # Lưu embedding PDF trên đĩa.
+chromadb>=1.5.9,<2 # Đóng kho vector để giải phóng tệp chỉ mục trước khi xóa.

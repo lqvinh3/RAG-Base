@@ -37,23 +37,26 @@ export default function SavedPdfList({ files, vectorJobs, resumingFileId, onResu
               <span __id={'saved-pdf-order-' + file.id} className="saved-order" aria-hidden="true">{index + 1}</span>{/* Hiển thị thứ tự hiện tại trong danh sách. */}
               <div __id={'saved-pdf-title-' + file.id} className="saved-pdf-title">{/* Đặt các role ngay dưới tên tệp. */}
                 <h3 __id={'saved-pdf-name-' + file.id}>{file.fileName + file.extention}</h3>
-                <p __id={'saved-pdf-role-names-' + file.id} className="saved-pdf-meta">(Vai trò của tài liệu: {formatRoleNames(file.roles ?? [])})</p>
+                <p __id={'saved-pdf-role-names-' + file.id} className="saved-pdf-meta">(giành cho: {formatRoleNames(file.roles ?? [])})</p>
               </div>
-              <Button __id={'saved-pdf-set-role-' + file.id} compact variant="secondary"
-                aria-haspopup="dialog" aria-label={'Set role ' + file.fileName + file.extention} onClick={() => onSetRole(file)}>Set role</Button>
-              {vectorJobs && !canResume && <Button __id={'saved-pdf-delete-' + file.id} compact variant="danger" disabled={busy} onClick={() => onDelete(file)} aria-label={'Xóa ' + file.fileName + file.extention}>Xóa</Button>}{/* Ẩn nút xóa sau khi Step 01 đã được lưu. */}
+              <div __id={'saved-pdf-actions-' + file.id} className="saved-pdf-actions">{/* Đặt nút xóa bên dưới nút phân quyền. */}
+                <Button __id={'saved-pdf-set-role-' + file.id} compact variant="secondary" disabled={file.deletionPending}
+                  aria-haspopup="dialog" aria-label={'Set role ' + file.fileName + file.extention} onClick={() => onSetRole(file)}>Set role</Button>
+                <Button __id={'saved-pdf-delete-' + file.id} compact variant="danger" disabled={busy} onClick={() => onDelete(file)}
+                  aria-haspopup="dialog" aria-label={'Xóa ' + file.fileName + file.extention}>{file.deletionPending ? 'Thử xóa lại' : 'Xóa'}</Button>
+              </div>
             </div>{/* Kết thúc hàng tên tệp. */}
             <p __id={'saved-pdf-size-and-pages-' + file.id} className="saved-pdf-meta">{formatSize(file.dung_luong)} · {file.pages} trang</p>{/* Hiển thị dung lượng và số trang. */}
             <footer __id={'saved-pdf-footer-' + file.id} className="saved-pdf-footer">{/* Đặt ngày tạo cạnh nút xem tệp. */}
               <p __id={'saved-pdf-created-at-' + file.id} className="saved-pdf-meta">{formatFileDate(file.creteAt)}</p>{/* Hiển thị giờ địa phương từ thời điểm tạo UTC. */}
               <Button __id={'saved-pdf-vector-db-' + file.id} compact variant="secondary"
-                disabled={!vectorJobs || busy || job?.status === 'completed' || (canResume && resumingFileId !== null)}
+                disabled={file.deletionPending || !vectorJobs || busy || job?.status === 'completed' || (canResume && resumingFileId !== null)}
                 onClick={() => canResume ? onResume(file) : navigate('/vtdbhandle?fileId=' + file.id)}>
                 {submitting ? 'Đang gửi…' : canResume ? 'Tiếp tục' : 'Create VectorDB'}
               </Button>{/* Tiếp tục dùng kết quả đã lưu, còn lượt mới mở trang chọn trang. */}
-              <Button __id={'saved-pdf-view-' + file.id} compact variant="secondary" onClick={() => onView(file)} aria-label={'Xem ' + file.fileName + file.extention}>Xem</Button>{/* Mở đúng PDF của mục này. */}
+              <Button __id={'saved-pdf-view-' + file.id} compact variant="secondary" disabled={file.deletionPending} onClick={() => onView(file)} aria-label={'Xem ' + file.fileName + file.extention}>Xem</Button>{/* Mở đúng PDF của mục này. */}
             </footer>{/* Kết thúc hàng cuối của tệp. */}
-            {job && <VectorDbProgress job={job} />}{/* Hiển thị toàn bộ thanh tiến độ bên trong đúng nhóm PDF. */}
+            {job && !file.deletionPending && <VectorDbProgress job={job} />}{/* Hiển thị toàn bộ thanh tiến độ bên trong đúng nhóm PDF. */}
           </li> // Kết thúc một nhóm thông tin PDF.
           )
         }, // Kết thúc hàm tạo mục tệp.
