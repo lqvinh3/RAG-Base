@@ -21,6 +21,7 @@ from sqlalchemy.orm import Session  # Khai báo kiểu phiên SQLite.
 
 from auth import AuthenticatedUser, DbSession  # Lấy chủ sở hữu từ JWT hợp lệ.
 from chat_with_rag_handle.chat_handle import archive_file_chat_sources
+from chat_with_rag_handle.secure import secure
 from create_vector_db_handle.create_vector_db_handle import (
     forget_vector_job, is_vector_job_active, list_vector_jobs, queue_vector_job, vector_jobs_lock,
 )
@@ -28,6 +29,8 @@ from create_vector_db_handle.step_05_save_vt_db_chromadb import (
     chroma_lock, chroma_sqlite_path, chroma_store_exists, open_chroma_store, vector_collection_name,
 )
 from constants.constants import CONSTANTS  # Dùng tham số và đường dẫn PDF chung.
+from database import attach_user_chat  # Gắn SQLite chat để cập nhật các trích dẫn.
+from ORM.ORM_user import User  # Tra tệp chat của chủ sở hữu PDF.
 from model.roles import format_roles
 from model.schemas import CreateVectorDb, FileUploadRead, RoleSelection, VectorDbJob  # Chỉ trả dữ liệu mà giao diện cần.
 from model.timestamps import format_stamp  # Dùng cùng định dạng thời gian với SQLite.
@@ -114,6 +117,7 @@ async def upload_pdf(request: Request, user: AuthenticatedUser, db: DbSession, f
         raise HTTPException(422, "Tên tệp PDF không hợp lệ.")  # Trả lỗi trước khi tạo tệp tạm.
     if request.headers.get("content-length", "").isdecimal() and int(request.headers["content-length"]) > CONSTANTS.MAX_PDF_BYTES:  # Kiểm tra sớm khi có dung lượng.
         raise HTTPException(413, f"Tệp vượt quá giới hạn {CONSTANTS.MAX_PDF_MIB} MiB.")  # Từ chối trước khi ghi đĩa.
+    secure.limit_account(request, user.id, "upload")
     original = fileName[:-len(CONSTANTS.PDF_EXTENSION)]
     await run_in_threadpool(_reject_duplicate_pdf, db, original)  # Báo sớm trước khi ghi tệp tạm.
     CONSTANTS.UPLOAD_DIR.mkdir(parents=True, exist_ok=True)  # Tạo thư mục tài liệu khi tải lần đầu.
@@ -182,6 +186,7 @@ def update_upload_roles(file_id: int, data: RoleSelection, user: AuthenticatedUs
         record = owned_upload(file_id, user.id, db)
         new_role = format_roles(data.roles)
         if new_role != record.role:
+            attach_user_chat(db, user)  # Gắn lịch sử riêng trước khi lưu quyền cũ.
             archive_file_chat_sources(record, db)
             record.role = new_role
             db.commit()
@@ -189,8 +194,9 @@ def update_upload_roles(file_id: int, data: RoleSelection, user: AuthenticatedUs
 
 
 @router.post("/{file_id}/vector-db", status_code=202, response_model=VectorDbJob)
-def start_vector_db(file_id: int, data: CreateVectorDb, user: AuthenticatedUser, db: DbSession) -> VectorDbJob:
+def start_vector_db(file_id: int, data: CreateVectorDb, user: AuthenticatedUser, db: DbSession, request: Request) -> VectorDbJob:
     """Xác minh PDF và các trang bị loại trước khi đưa vào hàng chờ."""
+    secure.limit_account(request, user.id, "vector")
     # Xác minh bản ghi và đưa vào hàng chờ trong cùng khóa với thao tác xóa.
     with vector_jobs_lock:
         record = owned_upload(file_id, user.id, db)
@@ -208,8 +214,9 @@ def start_vector_db(file_id: int, data: CreateVectorDb, user: AuthenticatedUser,
 
 
 @router.post("/{file_id}/vector-db/resume", status_code=202, response_model=VectorDbJob)
-def resume_vector_db(file_id: int, user: AuthenticatedUser, db: DbSession) -> VectorDbJob:
+def resume_vector_db(file_id: int, user: AuthenticatedUser, db: DbSession, request: Request) -> VectorDbJob:
     """Tiếp tục từ các file đã lưu của PDF thuộc tài khoản hiện tại."""
+    secure.limit_account(request, user.id, "vector")
     with vector_jobs_lock:
         return _queue_owned_pdf(owned_upload(file_id, user.id, db), None)
 
@@ -293,13 +300,14 @@ def delete_upload(file_id: int, user: AuthenticatedUser, db: DbSession) -> Respo
     with vector_jobs_lock:
         if is_vector_job_active(user.id, file_id):
             raise HTTPException(409, "Hãy chờ xử lý vector xong rồi xóa PDF.")
-        delete_owned_upload(file_id, user.id, db)
+        delete_owned_upload(file_id, user, db)
         forget_vector_job(user.id, file_id)
     return Response(status_code=204)
 
 
-def delete_owned_upload(file_id: int, user_id: int, db: Session) -> None:
+def delete_owned_upload(file_id: int, user: User, db: Session) -> None:
     """Dọn SQLite, ChromaDB và tệp đã tạo, cho phép thử lại nếu lỗi giữa chừng."""
+    user_id = user.id
     root = CONSTANTS.UPLOAD_DIR.resolve()
     staged = root / f".delete-{user_id}-{file_id}.tmp"
     try:
@@ -320,6 +328,8 @@ def delete_owned_upload(file_id: int, user_id: int, db: Session) -> None:
         if target.parent != root or target.resolve() != target or target.is_symlink() or target.is_junction() or target.is_dir():
             raise OSError("Đường dẫn lưu PDF không hợp lệ.")
 
+        # Kiểm tra kho chat trước khi dọn PDF và lưu lại quyền của nguồn.
+        attach_user_chat(db, user)
         _delete_pdf_vectors(record, db)
         _remove_directory(CONSTANTS.VECTOR_PROCESS_DIR, target.stem)
         target.unlink(missing_ok=True)

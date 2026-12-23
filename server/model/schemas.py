@@ -45,12 +45,32 @@ class ChatInput(BaseModel):  # Kiểm tra tin nhắn mới trước khi ghi vào
     text_chat: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=CONSTANTS.CHAT_TEXT_LIMIT)]  # Cắt khoảng trắng và giới hạn nội dung.
 
 
+class ChatSessionName(BaseModel):
+    """Kiểm tra tên phiên được nhập từ giao diện."""
+
+    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=CONSTANTS.CHAT_SESSION_NAME_LIMIT)]
+
+
+class ChatSessionRead(BaseModel):
+    """Trả thông tin cần hiển thị trong danh sách phiên."""
+
+    model_config = ConfigDict(from_attributes=True)
+    id: int
+    code: int
+    name: str
+    creteAt: str
+    turn_count: int = 0  # Tổng số câu hỏi đã lưu trong phiên.
+
+
 class ChatMessage(BaseModel):  # Định dạng một tin nhắn trả về client.
     model_config = ConfigDict(from_attributes=True)  # Đọc các trường trực tiếp từ đối tượng SQLAlchemy.
     id: int  # Mã tin nhắn.
     user_id: int  # Mã người dùng sở hữu tin nhắn.
+    phien_chat: int  # Khóa của phiên chứa tin nhắn.
     role: ChatRole  # Vai trò xuất hiện trong cuộc trò chuyện.
     text_chat: str  # Nội dung được hiển thị dưới dạng văn bản.
+    citation_order: dict[str, dict[str, int]] = Field(default_factory=dict)  # Vị trí các mục trích dẫn trong Step 04.
+    session_turn_count: int | None = None  # Gửi cùng tin nhắn cuối để đồng bộ bộ đếm.
 
 
 class FileUploadRead(BaseModel):  # Phản hồi cho danh sách và tệp vừa tải thành công.

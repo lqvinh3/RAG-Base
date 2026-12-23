@@ -11,11 +11,15 @@ class Chat(Timestamps, Base):  # Ánh xạ từng tin nhắn vào bảng chat.
     __table_args__ = (  # Khai báo ràng buộc, chỉ mục và cách tăng ID.
         CheckConstraint(CONSTANTS.CHAT_ROLE_CHECK, name="ck_chat_role"),  # Chỉ chấp nhận hai vai trò.
         Index("ix_chat_user_id_id", "user_id", "id"),  # Tìm tin nhắn mới nhất theo tài khoản.
-        {"sqlite_autoincrement": True},  # Không tái sử dụng ID cũ.
+        Index("ix_chat_phien_chat_id", "phien_chat", "id"),  # Đọc tin nhắn theo từng phiên.
+        {"schema": CONSTANTS.USER_CHAT_SCHEMA, "sqlite_autoincrement": True},  # Không tái sử dụng ID cũ.
     )  # Kết thúc khai báo bảng.
 
     id: Mapped[int] = mapped_column(primary_key=True)  # Khóa chính số tự tăng.
-    user_id: Mapped[int] = mapped_column(ForeignKey("user.id"))  # Khóa ngoại tới tài khoản sở hữu tin nhắn.
+    user_id: Mapped[int] = mapped_column()  # Giữ ID chủ sở hữu vì bảng user nằm trong tệp SQLite khác.
+    phien_chat: Mapped[int] = mapped_column(
+        ForeignKey(f"{CONSTANTS.USER_CHAT_SCHEMA}.phien_chat.id", ondelete="CASCADE"),
+    )  # Xóa tin nhắn cùng phiên khi người dùng xác nhận.
     role: Mapped[str] = mapped_column(String(4))  # Vai trò a.i hoặc user.
     text_chat: Mapped[str] = mapped_column(Text)  # Nội dung văn bản của tin nhắn.
     source_file_ids: Mapped[str | None] = mapped_column(Text)  # ID PDF dùng để kiểm tra lại quyền khi đọc lịch sử.

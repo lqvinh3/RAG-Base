@@ -49,7 +49,7 @@ def session_claims(request: Request, raw_token: str | None, kind: str) -> tuple[
         if claims["kind"] != kind + "_session":  # Bắt buộc access mới đi kèm mã phiên có thể thu hồi.
             raise jwt.InvalidTokenError("Sai loại token.")  # Từ chối token được cấp cho thao tác khác.
         session_id, expires = claims.get("sid"), claims.get("session_exp")  # Đọc thông tin thu hồi có chữ ký.
-        if not isinstance(session_id, str) or len(session_id) != 32 or type(expires) is not int:  # Kiểm tra kiểu mã phiên và hạn.
+        if not isinstance(session_id, str) or len(session_id) != 32 or type(expires) is not int or expires <= int(time()):
             raise jwt.InvalidTokenError("Mã phiên không hợp lệ.")  # Từ chối JWT thiếu dữ liệu phiên.
         return int(claims["sub"]), session_id, expires  # Trả thông tin đã xác thực.
     except (jwt.InvalidTokenError, TypeError, ValueError) as error:  # Xử lý JWT sai hoặc hết hạn.
@@ -80,10 +80,15 @@ AuthenticatedUser = Annotated[User, Depends(current_user)]  # Chia sẻ kiểu x
 
 # Cấp access token mới cho một phiên đã được xác thực.
 def access_session(request: Request, user: User, session_id: str, session_expires: int) -> SessionToken:  # Giữ mã phiên khi làm mới.
-    token = create_token(request, user.id, "access", int(time()) + CONSTANTS.ACCESS_SECONDS, session_id, session_expires)  # Giữ thời hạn access một giờ.
+    now = int(time())
+    # Access token kết thúc cùng phiên nếu phiên còn dưới một giờ.
+    expires = min(now + CONSTANTS.ACCESS_SECONDS, session_expires)
+    if expires <= now:
+        raise HTTPException(401, "Phiên đăng nhập đã hết hạn.", headers=CONSTANTS.AUTH_HEADER)
+    token = create_token(request, user.id, "access", expires, session_id, session_expires)
     roles = parse_roles(user.role)  # Đọc các vai trò hiện tại từ SQLite.
     return SessionToken(
-        access_token=token, expires_in=CONSTANTS.ACCESS_SECONDS, phone=user.phone,
+        access_token=token, expires_in=expires - now, phone=user.phone,
         role=roles[0] if roles else None, roles=roles, available_roles=list(CONSTANTS.ROLE),
     )
 

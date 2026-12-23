@@ -14,3 +14,4 @@ class User(Timestamps, Base):  # Ánh xạ người dùng vào bảng user.
     phone: Mapped[str] = mapped_column(String(CONSTANTS.PHONE_MAX_LENGTH), unique=True)  # Số điện thoại duy nhất.
     password_hash: Mapped[str] = mapped_column("pass", String(255))  # Cột pass chứa mật khẩu đã băm.
     role: Mapped[str] = mapped_column(Text, server_default=str(CONSTANTS.ROLE.customer.value))  # Lưu nhiều mã role, ví dụ 1 | 2.
+    db_chat_name: Mapped[str] = mapped_column(Text, server_default="")  # Tên tệp SQLite riêng của tài khoản.

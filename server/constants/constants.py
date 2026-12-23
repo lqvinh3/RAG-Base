@@ -45,6 +45,8 @@ class Constants:
     CLIENT_DIST_DIR = SERVER_DIR.parent / "client" / "dist"
     CHAT_DB_PATH = SERVER_DIR / "db" / "chat.sqlite3"
     CHAT_DB_PATH_ENV = "CHAT_DB_PATH"
+    USER_CHAT_DB_NAME = "db_chat_user_{user_id}.sqlite3"
+    USER_CHAT_SCHEMA = "account_chat"
     UPLOAD_FOLDER_NAME = "__USER_UPLOAD_PDF"
     UPLOAD_DIR = SERVER_DIR / UPLOAD_FOLDER_NAME
     VECTOR_PROCESS_DIR = SERVER_DIR / "create_vector_db_process"
@@ -64,6 +66,10 @@ class Constants:
     AUTH_PATHS = frozenset({f"{COOKIE_PATH}/register", f"{COOKIE_PATH}/login"})
     AUTH_PER_MINUTE = 10
     API_PER_MINUTE = 60
+    CHAT_PER_ACCOUNT_PER_MINUTE = 8
+    UPLOADS_PER_ACCOUNT_PER_MINUTE = 6
+    VECTOR_JOBS_PER_ACCOUNT_PER_MINUTE = 6
+    MAX_API_JSON_BYTES = 64 * 1024
 
     # Giới hạn đầu vào và định dạng dữ liệu lưu trong SQLite.
     PHONE_MIN_LENGTH = 8
@@ -72,6 +78,9 @@ class Constants:
     PASSWORD_MIN_LENGTH = 8
     PASSWORD_MAX_LENGTH = 128
     CHAT_TEXT_LIMIT = 2000
+    CHAT_SESSION_NAME_LIMIT = 100
+    DEFAULT_CHAT_SESSION_NAME = "Chưa có tên"
+    LEGACY_CHAT_SESSION_NAME = "Lịch sử trước đây"
     CHAT_HISTORY_LIMIT = 100
     STAMP_LENGTH = 21
     STAMP_FORMAT = "%Y%m%d_%H_%M_%S_"

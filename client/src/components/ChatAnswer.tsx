@@ -1,5 +1,7 @@
 type AnswerSection = { paths: string[]; paragraphs: string[] }
-type AnswerGroup = { source: string; sections: AnswerSection[] }
+type AnswerSource = { label: string; page: number }
+type AnswerGroup = { source: AnswerSource | null; sections: AnswerSection[] }
+type CitationOrder = Record<string, Record<string, number>>
 
 const hierarchyHeading = /^Mục trích dẫn:[ \t]*([^\r\n]*)\r?$/gmu
 
@@ -8,15 +10,20 @@ const pdfCitation = String.raw`\[([^\[\]\r\n]+?\.pdf)[ \t]*,[ \t]*trang[ \t]+(\d
 const sourceHeading = /^[ \t]*\[([^\r\n]+?\.pdf)[ \t]*,[ \t]*trang[ \t]+(\d+)[ \t]*\][ \t]*\r?$/gimu
 const inlineCitation = new RegExp('\\*{0,3}' + pdfCitation + '\\*{0,3}([.,!?;:]?)', 'giu')
 
-// Gom các đoạn dùng cùng tệp và trang theo lần xuất hiện đầu tiên.
+// Giữ nhãn hiển thị và số trang riêng để sắp theo số.
+function readSource(filename: string, page: string): AnswerSource {
+  return { label: '[' + filename.trim() + ', trang ' + page + ']', page: Number(page) }
+}
+
+// Gom các đoạn dùng cùng tệp và trang.
 function groupAnswer(text: string): AnswerGroup[] {
   const groups = new Map<string, AnswerGroup>()
 
-  function addSection(source: string, paths: string[], content: string) {
+  function addSection(source: AnswerSource | null, paths: string[], content: string) {
     const paragraph = content.trim()
     if (!paragraph) return
 
-    const key = source.toLowerCase()
+    const key = source?.label.toLowerCase() ?? ''
     const group = groups.get(key) ?? { source, sections: [] }
     const citations = [...new Set(paths.filter(Boolean))]
     const paragraphs = paragraph.split(/\r?\n[ \t]*\r?\n(?:[ \t]*\r?\n)*/u)
@@ -35,7 +42,7 @@ function groupAnswer(text: string): AnswerGroup[] {
   }
 
   // Mỗi dòng mục mở một đoạn trích dẫn mới trong cùng một nguồn PDF.
-  function addSourceText(source: string, content: string) {
+  function addSourceText(source: AnswerSource, content: string) {
     let from = 0
     let paths: string[] = []
     for (const match of content.matchAll(hierarchyHeading)) {
@@ -57,10 +64,10 @@ function groupAnswer(text: string): AnswerGroup[] {
     for (const match of content.matchAll(inlineCitation)) {
       const passage = content.slice(from, match.index).trim()
       if (passage) previous = passage + match[3]
-      addSection('[' + match[1].trim() + ', trang ' + match[2] + ']', [], previous)
+      addSection(readSource(match[1], match[2]), [], previous)
       from = match.index + match[0].length
     }
-    addSection('', [], content.slice(from))
+    addSection(null, [], content.slice(from))
   }
 
   // Tin nhắn cũ có thể đặt nguồn trên dòng riêng sau phần nội dung.
@@ -73,14 +80,14 @@ function groupAnswer(text: string): AnswerGroup[] {
   }
 
   // Giữ toàn bộ phần văn bản nằm dưới một dòng tên nguồn.
-  let source = ''
+  let source: AnswerSource | null = null
   let from = 0
   for (const match of headings) {
     const content = text.slice(from, match.index)
     if (source) addSourceText(source, content)
     else addLegacyText(content)
 
-    source = '[' + match[1].trim() + ', trang ' + match[2] + ']'
+    source = readSource(match[1], match[2])
     from = match.index + match[0].length
   }
   if (source) addSourceText(source, text.slice(from))
@@ -89,27 +96,50 @@ function groupAnswer(text: string): AnswerGroup[] {
   return [...groups.values()]
 }
 
-// Hiển thị nguồn nhỏ, đậm và nghiêng trên phần nội dung của trợ lý.
-export default function ChatAnswer({ messageId, text }: { messageId: number; text: string }) {
+// Chỉ đổi chỗ các phần có vị trí đã biết, giữ các phần còn lại ở vị trí cũ.
+function orderByPosition<T>(items: T[], positionOf: (item: T) => number | undefined): T[] {
+  const matches = items.flatMap((item, index) => {
+    const position = positionOf(item)
+    return typeof position === 'number' ? [{ item, index, position }] : []
+  })
+  const slots = matches.map(({ index }) => index)
+  const sorted = matches.sort((first, second) => first.position - second.position)
+  const ordered = [...items]
+  for (const [index, match] of sorted.entries()) ordered[slots[index]] = match.item
+  return ordered
+}
+
+// Hiển thị nguồn theo trang, rồi theo vị trí hierarchy.text đã đọc từ Step 04.
+export default function ChatAnswer({ messageId, text, citationOrder }: {
+  messageId: number; text: string; citationOrder?: CitationOrder
+}) {
   const id = 'chat-answer-' + messageId
+  const groups = orderByPosition(groupAnswer(text), ({ source }) => source?.page)
   return (
     <div __id={id} className="chat-answer">
-      {groupAnswer(text).map(({ source, sections }, index) => (
-        <div __id={id + '-group-' + index} className="chat-answer-group" key={source}>
-          {source && <p __id={id + '-source-' + index} className="chat-answer-source"><em __id={id + '-citation-' + index}>{source}</em></p>}
-          {sections.map(({ paths, paragraphs }, sectionIndex) => {
-            const sectionId = id + '-section-' + index + '-' + sectionIndex
-            return (
-              <div __id={sectionId} className="chat-answer-section" key={sectionId}>
-                {paths.map((path, pathIndex) => (
-                  <p __id={sectionId + '-hierarchy-' + pathIndex} className="chat-answer-hierarchy" key={path}>{path}</p>
-                ))}
-                <p __id={sectionId + '-text'} className="chat-answer-text">{paragraphs.join('\n\n')}</p>
-              </div>
-            )
-          })}
-        </div>
-      ))}
+      {groups.map(({ source, sections }, index) => {
+        const order = source && citationOrder?.[source.label]
+        const orderedSections = order ? orderByPosition(sections, ({ paths }) =>
+          paths.map((path) => order[path] ?? order[path.replace(/^\[(.*)\]$/u, '$1').trim()])
+            .find((position) => typeof position === 'number'),
+        ) : sections
+        return (
+          <div __id={id + '-group-' + index} className="chat-answer-group" key={source?.label ?? ''}>
+            {source && <p __id={id + '-source-' + index} className="chat-answer-source"><em __id={id + '-citation-' + index}>{source.label}</em></p>}
+            {orderedSections.map(({ paths, paragraphs }, sectionIndex) => {
+              const sectionId = id + '-section-' + index + '-' + sectionIndex
+              return (
+                <div __id={sectionId} className="chat-answer-section" key={sectionId}>
+                  {paths.map((path, pathIndex) => (
+                    <p __id={sectionId + '-hierarchy-' + pathIndex} className="chat-answer-hierarchy" key={path}>{path}</p>
+                  ))}
+                  <p __id={sectionId + '-text'} className="chat-answer-text">{paragraphs.join('\n\n')}</p>
+                </div>
+              )
+            })}
+          </div>
+        )
+      })}
     </div>
   )
 }

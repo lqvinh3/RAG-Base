@@ -65,6 +65,67 @@ h1 { font-size: clamp(1.55rem, 4vw, 2rem); letter-spacing: -0.035em; } /* Giữ 
 .auth .button-primary { margin-top: 0.45rem; } /* Tách nút gửi khỏi trường cuối cùng. */
 .error { font-size: 0.925rem; color: var(--error); } /* Hiển thị lỗi rõ trên nền tối. */
 
+.chat-layout { /* Đặt danh sách phiên bên trái và nội dung chat bên phải. */
+  display: grid;
+  grid-template-columns: minmax(15rem, 0.54fr) minmax(0, 1fr);
+  gap: clamp(0.8rem, 2vw, 1.35rem);
+  align-items: start;
+  max-width: 90rem;
+  margin-inline: auto;
+}
+
+.chat-layout .chat { max-width: none; } /* Cho khung chat chiếm hết cột bên phải. */
+.chat-sessions {
+  display: flex;
+  flex-direction: column;
+  gap: 0.8rem;
+  height: min(48rem, 85dvh);
+  min-height: 22rem;
+  padding: clamp(0.85rem, 2vw, 1.2rem);
+}
+.chat-sessions-header { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; }
+.chat-sessions-header h2 { margin: 0; font-size: 1.15rem; }
+.chat-sessions-header .button { white-space: nowrap; }
+.chat-sessions-list { /* Cuộn riêng khi tài khoản có nhiều phiên. */
+  display: grid;
+  align-content: start;
+  gap: 0.55rem;
+  margin: 0;
+  padding: 0;
+  min-height: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+.chat-session {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.68rem;
+  border: 1px solid var(--border);
+  border-radius: 0.7rem;
+  background: var(--surface-inset);
+}
+.chat-session:not([aria-disabled="true"]) { cursor: pointer; } /* Cho biết có thể bấm cả hàng để mở phiên. */
+.chat-session:not([aria-disabled="true"]):hover { border-color: var(--control-border); }
+.chat-session-active { border-color: var(--control-border); background: var(--surface-active); }
+.chat-session-info { display: grid; flex: 1; min-width: 0; gap: 0.2rem; }
+.chat-session .chat-session-name {
+  justify-content: flex-start;
+  min-height: auto;
+  padding: 0;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.chat-session-name:hover:not(:disabled) { color: var(--accent); }
+.chat-session-summary { display: flex; align-items: baseline; flex-wrap: wrap; gap: 0.25rem 0.65rem; }
+.chat-session-code { font-size: 0.78rem; font-weight: 750; color: var(--accent); }
+.chat-session-turn-count { font-size: 0.78rem; font-weight: 600; color: var(--muted); }
+.chat-session-date { color: var(--muted); font-size: 0.82rem; }
+.chat-session-edit { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 0.4rem; }
+.chat-session-edit label { font-size: 0.8rem; }
+.chat-session-edit .field-control { min-height: 2rem; padding: 0.28rem 0.4rem; }
+
 .chat { /* Chia khung thành đầu trang, lịch sử và ô gửi. */
   max-width: 54rem; /* Giữ chiều dài dòng tin nhắn vừa phải. */
   margin-inline: auto; /* Đặt khung chat giữa vùng nội dung. */
@@ -83,7 +144,21 @@ h1 { font-size: clamp(1.55rem, 4vw, 2rem); letter-spacing: -0.035em; } /* Giữ 
   padding: 0.85rem clamp(0.8rem, 3vw, 1.5rem); /* Chừa lề hai bên theo độ rộng trang. */
 } /* Kết thúc kiểu hai hàng cố định. */
 
-.chat-header { border-bottom: 1px solid var(--border); } /* Phân tách đầu trang và lịch sử. */
+.chat-header { justify-content: flex-start; border-bottom: 1px solid var(--border); } /* Đặt nút Clear cạnh tiêu đề. */
+.chat-active-session { /* Hiển thị phiên đang mở ở bên phải nút Clear. */
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 0.2rem 0.55rem;
+  min-width: 0;
+  margin-inline-start: clamp(0.15rem, 3vw, 4rem);
+  padding-inline-start: clamp(0.45rem, 1vw, 0.85rem);
+  border-inline-start: 1px solid var(--border);
+  color: var(--muted);
+  font-size: 0.9rem;
+  overflow-wrap: anywhere;
+}
+.chat-active-session strong { color: var(--accent); white-space: nowrap; }
 .composer { align-items: flex-end; border-top: 1px solid var(--border); } /* Căn nút gửi ở cuối ô soạn nhiều dòng. */
 .composer .text-area { max-height: 9rem; } /* Giữ đủ không gian cho lịch sử khi ô soạn được kéo cao. */
 .composer .button { flex: 0 0 auto; white-space: nowrap; } /* Giữ nhãn nút gửi trên một hàng. */
@@ -281,6 +356,9 @@ h1 { font-size: clamp(1.55rem, 4vw, 2rem); letter-spacing: -0.035em; } /* Giữ 
 .vtdb-page-dialog img { display: block; max-width: 100%; max-height: calc(100dvh - 7rem); object-fit: contain; }
 
 @media (max-width: 60rem) { /* Giữ đủ không gian cho hai vùng trên cửa sổ hẹp. */
+  .chat-layout { grid-template-columns: minmax(0, 1fr); } /* Xếp danh sách phiên phía trên khung chat khi cửa sổ hẹp. */
+  .chat-sessions { height: auto; min-height: 0; }
+  .chat-sessions-list { max-height: 13rem; }
   .pdf-page { grid-template-columns: minmax(0, 1fr); } /* Xếp thư viện và vùng nạp theo chiều dọc. */
   .pdf-workspace { grid-row: 1; } /* Ưu tiên vùng chọn tệp ở trên màn hình nhỏ. */
   .saved-pdf-list { max-height: 25rem; } /* Giữ chiều cao danh sách vừa phải khi xếp dọc. */

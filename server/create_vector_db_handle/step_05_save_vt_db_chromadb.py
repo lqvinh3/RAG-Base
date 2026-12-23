@@ -47,7 +47,7 @@ def chroma_store_exists() -> bool:
     return chroma_sqlite_path().is_file()
 
 
-def _read_vector_report(source: Path) -> tuple[dict, list[dict]]:
+def read_vector_report(source: Path) -> tuple[dict, list[dict]]:
     """Đọc danh sách chunk trong báo cáo Step 04."""
     data = json.loads(source.read_text(encoding="utf-8-sig"))
     rows = data.get("all_nodes_to_store_vectorDB") if isinstance(data, dict) else None
@@ -58,7 +58,7 @@ def _read_vector_report(source: Path) -> tuple[dict, list[dict]]:
 
 def ensure_vector_report_file_id(source: Path, file_id: int) -> tuple[dict, list[dict]]:
     """Đổi metadata Step 04 cũ sang ID và giữ tiến độ đã lưu."""
-    report, rows = _read_vector_report(source)
+    report, rows = read_vector_report(source)
     changed = False
     for row in rows:
         metadata = row.get("metadata", {})
@@ -84,7 +84,7 @@ def ensure_vector_report_file_id(source: Path, file_id: int) -> tuple[dict, list
 
 def read_vector_progress(source: Path) -> tuple[int, int]:
     """Đếm số chunk đã lưu bền vững và tổng số chunk để báo tiến độ."""
-    _, rows = _read_vector_report(source)
+    _, rows = read_vector_report(source)
     saved = sum(row.get(CONSTANTS.VECTOR_SAVED_FLAG) is True for row in rows) if chroma_store_exists() else 0
     return saved, len(rows)
 

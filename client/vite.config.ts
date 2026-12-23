@@ -1,5 +1,7 @@
 import { readFileSync } from 'node:fs' // Đưa bộ giải mã PDF.js đi cùng ứng dụng.
 import react from '@vitejs/plugin-react' // Nạp plugin React và hỗ trợ tải lại nhanh.
+import helmet from 'helmet'
+import { permissionsPolicy } from './src/secure.ts'
 import { defineConfig, loadEnv } from 'vite' // Đọc cấu hình backend của từng máy.
 import type { Plugin } from 'vite' // Dùng kiểu của phần xử lý HTML.
 
@@ -54,6 +56,36 @@ const identifyGeneratedHtml: Plugin = { // Bổ sung __id cho thẻ do Vite tạ
 } // Kết thúc cấu hình mã cho thẻ sinh tự động.
 
 
+// Helmet đặt header tại máy chủ phục vụ React. Chỉ môi trường dev cho phép preamble và CSS nội tuyến của Vite.
+function browserSecurity(): Plugin {
+  const middleware = (dev: boolean) => helmet({
+    contentSecurityPolicy: {
+      useDefaults: false,
+      directives: {
+        defaultSrc: ["'self'"],
+        scriptSrc: dev ? ["'self'", "'unsafe-inline'"] : ["'self'"],
+        scriptSrcAttr: ["'none'"],
+        styleSrc: dev ? ["'self'", "'unsafe-inline'"] : ["'self'"],
+        workerSrc: ["'self'"],
+        connectSrc: dev ? ["'self'", 'ws://127.0.0.1:*', 'ws://localhost:*'] : ["'self'"],
+        imgSrc: ["'self'", 'blob:', 'data:'],
+        fontSrc: ["'self'", 'blob:', 'data:'],
+        objectSrc: ["'none'"],
+        baseUri: ["'none'"],
+        frameAncestors: ["'none'"],
+        formAction: ["'self'"],
+      },
+    },
+    strictTransportSecurity: false, // Dev và preview chạy HTTP trên loopback.
+    xFrameOptions: { action: 'deny' },
+  })
+  return {
+    name: 'browser-security',
+    configureServer: (server) => { server.middlewares.use(middleware(true)) },
+    configurePreviewServer: (server) => { server.middlewares.use(middleware(false)) },
+  }
+}
+
 // Dùng cùng cấu hình API khi phát triển và khi xem bản build.
 export default defineConfig(({ mode }) => { // Đọc cấu hình theo chế độ của Vite.
   const env = loadEnv(mode, process.cwd(), 'CHAT_API_') // Cho máy cục bộ đặt địa chỉ backend riêng.
@@ -63,11 +95,7 @@ export default defineConfig(({ mode }) => { // Đọc cấu hình theo chế đ�
     strictPort: true, // Báo lỗi nếu cổng này đang bận.
     cors: false, // Giữ tài nguyên Vite trong cùng origin.
     proxy: { '/api': env.CHAT_API_TARGET || 'http://127.0.0.1:8000' }, // Chuyển API và cookie tới FastAPI hiện tại.
-    headers: { // Thêm header chung cho các trang Vite phục vụ.
-      'X-Content-Type-Options': 'nosniff', // Không tự đoán kiểu tài nguyên.
-      'X-Frame-Options': 'DENY', // Chặn nhúng ứng dụng trong iframe.
-      'Referrer-Policy': 'no-referrer', // Không chuyển URL nguồn sang trang khác.
-    }, // Kết thúc cấu hình header.
+    headers: { 'Permissions-Policy': permissionsPolicy },
   } // Kết thúc cấu hình máy chủ cục bộ.
-  return { plugins: [react(), identifyGeneratedHtml, pdfImageDecoders()], server: localServer, preview: localServer } // Dùng React cho npm run dev và npm run preview.
+  return { plugins: [browserSecurity(), react(), identifyGeneratedHtml, pdfImageDecoders()], server: localServer, preview: localServer } // Dùng React cho npm run dev và npm run preview.
 }) // Xuất cấu hình cho Vite.

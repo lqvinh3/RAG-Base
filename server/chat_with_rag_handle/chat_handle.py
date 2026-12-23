@@ -35,6 +35,7 @@ from create_vector_db_handle.step_05_save_vt_db_chromadb import (
     ensure_hierarchy_filter,
     open_chroma_store,
     read_hierarchy_text,
+    read_vector_report,
     vector_collection_name,
 )
 from model.roles import parse_roles
@@ -242,9 +243,62 @@ def archive_file_chat_sources(upload: FileUpload, db: Session) -> None:
             message.source_file_ids = "null"
 
 
+def _hierarchy_key(value: object) -> str:
+    """Ghép dòng trong hierarchy.text để đối chiếu với nhãn trích dẫn một dòng."""
+    return normalize("NFC", " ".join((read_hierarchy_text(value) or "").split()))
+
+
+def _read_document_order(upload: FileUpload) -> dict[tuple[str, str], int]:
+    """Lấy vị trí xuất hiện đầu tiên của từng hierarchy.text trong trang của Step 04."""
+    root = CONSTANTS.VECTOR_PROCESS_DIR.resolve()
+    path = root / Path(upload.fileNameStore).stem / CONSTANTS.FLATTEN_OUTPUT_NAME
+    try:
+        if not path.resolve().is_relative_to(root):
+            return {}
+        _, rows = read_vector_report(path)
+    except (OSError, ValueError):
+        # PDF đã xóa hoặc Step 04 chưa đọc được thì vẫn giữ nội dung chat đã lưu.
+        return {}
+
+    positions = {}
+    for index, row in enumerate(rows):
+        metadata = row.get("metadata")
+        if not isinstance(metadata, dict):
+            continue
+        page = str(metadata.get("page", ""))
+        hierarchy = _hierarchy_key(metadata.get("hierarchy"))
+        if page.isdecimal() and hierarchy:
+            positions.setdefault((page.lstrip("0") or "0", hierarchy), index)
+    return positions
+
+
+def _answer_citation_order(
+    text: str, file_ids: set[int], files: dict[int, FileUpload], cached: dict[int, dict[tuple[str, str], int]],
+) -> dict[str, dict[str, int]]:
+    """Chỉ trả vị trí các mục thực sự trích dẫn từ đúng tệp của câu trả lời."""
+    uploads = {_file_name(files[file_id]).casefold(): files[file_id] for file_id in file_ids & files.keys()}
+    order: dict[str, dict[str, int]] = {}
+    for source in _history_citations(text):
+        citation = PDF_CITATION.fullmatch(source.title)
+        if citation is None or not source.hierarchy:
+            continue
+        upload = uploads.get(citation[1].strip().casefold())
+        if upload is None:
+            continue
+        if upload.id not in cached:
+            cached[upload.id] = _read_document_order(upload)
+        position = cached[upload.id].get((citation[2].lstrip("0") or "0", _hierarchy_key(source.hierarchy)))
+        if position is not None:
+            order.setdefault(source.title, {})[source.hierarchy] = position
+    return order
+
+
 def chat_history_with_roles(messages: list[Chat], user_id: int, db: Session) -> list[ChatMessage]:
     """Kiểm tra quyền đọc lịch sử theo vai trò của nguồn PDF, kể cả sau khi xóa."""
+    if not messages:
+        return []
     files, allowed, user_roles = _load_file_access(user_id, db)
+    document_order: dict[int, dict[tuple[str, str], int]] = {}  # Mỗi tệp Step 04 chỉ đọc một lần trong phản hồi.
     history = []
     for message in messages:
         ids = _history_file_ids(message, files)
@@ -267,13 +321,15 @@ def chat_history_with_roles(messages: list[Chat], user_id: int, db: Session) -> 
             elif output.text_chat.startswith(LEGACY_ACCESS_DENIED_PREFIX):
                 # Thông báo cũ chỉ lưu vai trò của tài khoản.
                 output.text_chat = f"{ACCESS_DENIED}."
+            elif ids:
+                output.citation_order = _answer_citation_order(output.text_chat, ids, files, document_order)
         history.append(output)
     return history
 
 
-def step_00_load_history(user_id: int, db: Session) -> list[Chat]:
-    """Đọc lịch sử tài khoản để kiểm tra nguồn trước khi gửi vào model."""
-    statement = select(Chat).where(Chat.user_id == user_id).order_by(Chat.id)
+def step_00_load_history(user_id: int, session_id: int, db: Session) -> list[Chat]:
+    """Chỉ đọc lịch sử của phiên đang hỏi để gửi ngữ cảnh vào model."""
+    statement = select(Chat).where(Chat.user_id == user_id, Chat.phien_chat == session_id).order_by(Chat.id)
     return list(db.scalars(statement))
 
 
@@ -561,14 +617,15 @@ def step_03_get_result(
 
 
 def step_04_save_chat(
-    question: str | None, answer: str, user_id: int, file_ids: set[int], db: Session, *, source_roles: dict[str, str] | None = None,
+    question: str | None, answer: str, user_id: int, session_id: int, file_ids: set[int], db: Session,
+    *, source_roles: dict[str, str] | None = None,
 ) -> list[Chat]:
     """Lưu lịch sử cùng vai trò của các nguồn tại lúc tạo câu trả lời."""
     messages = []
     if question is not None:
-        messages.append(Chat(user_id=user_id, role=CONSTANTS.CHAT_ROLE.user.value, text_chat=question))
+        messages.append(Chat(user_id=user_id, phien_chat=session_id, role=CONSTANTS.CHAT_ROLE.user.value, text_chat=question))
     messages.append(Chat(
-        user_id=user_id, role=CONSTANTS.CHAT_ROLE.assistant.value, text_chat=answer,
+        user_id=user_id, phien_chat=session_id, role=CONSTANTS.CHAT_ROLE.assistant.value, text_chat=answer,
         source_file_ids=json.dumps(sorted(file_ids)), archived_source_roles=source_roles,
     ))
     db.add_all(messages)
@@ -601,19 +658,19 @@ def _find_user_collections(
     return collections
 
 
-def chat_handle(question: str, user_id: int, db: Session) -> list[Chat]:
+def chat_handle(question: str, user_id: int, session_id: int, db: Session) -> list[Chat]:
     """Sàng lọc câu hỏi, tra tài liệu theo hai cách và lưu câu trả lời."""
     if secure.IsPromptInJection(question):
-        return step_04_save_chat(None, PROMPT_INJECTION_REPLY, user_id, set(), db)
+        return step_04_save_chat(None, PROMPT_INJECTION_REPLY, user_id, session_id, set(), db)
 
     config = CONSTANTS.openrouter
     if secure._question_is_sensitive(question, config):
         # Chỉ lưu thông báo để nội dung bị chặn không đi vào ngữ cảnh ở lượt sau.
-        return step_04_save_chat(None, SENSITIVE_QUESTION_REPLY, user_id, set(), db)
+        return step_04_save_chat(None, SENSITIVE_QUESTION_REPLY, user_id, session_id, set(), db)
 
     files, allowed, _ = _load_file_access(user_id, db)
     history = []
-    for message in step_00_load_history(user_id, db):
+    for message in step_00_load_history(user_id, session_id, db):
         ids = _history_file_ids(message, files)
         if ids is not None and ids <= allowed:
             history.append((message, ids))
@@ -654,4 +711,4 @@ def chat_handle(question: str, user_id: int, db: Session) -> list[Chat]:
             source_roles = {str(file_id): current_files[file_id].role for file_id in used_ids}
     elif blocked_ids and answer in (NO_DOCUMENTS_REPLY, NO_RELEVANT_REPLY):
         answer = _access_denied(files, blocked_ids)
-    return step_04_save_chat(question, answer, user_id, used_ids, db, source_roles=source_roles)
+    return step_04_save_chat(question, answer, user_id, session_id, used_ids, db, source_roles=source_roles)

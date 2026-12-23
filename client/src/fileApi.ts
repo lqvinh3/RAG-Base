@@ -1,5 +1,6 @@
 import type { RoleId } from './roles'
 import { api, ApiError } from './api' // Dùng chung cách gọi và xử lý lỗi HTTP.
+import { hasMediaType, secureApiPath, secureFetch, secureRequestHeaders } from './secure'
 
 export type SavedPdf = { // Thông tin PDF được xác nhận đã lưu trong SQLite.
   id: number // Mã mở tệp PDF.
@@ -44,18 +45,21 @@ export function savePdf(file: File, token: string, onProgress: (percent: number)
   return new Promise((resolve, reject) => { // Chờ máy chủ xác nhận lưu tệp và bản ghi.
     const xhr = new XMLHttpRequest() // Tạo yêu cầu có theo dõi toàn bộ lượt chuyển.
     const query = new URLSearchParams({ fileName: file.name }) // Mã hóa an toàn tên gốc của tài liệu.
-    xhr.open('POST', '/api/files?' + query.toString()) // Tải PDF tới cùng địa chỉ với React.
+    xhr.open('POST', secureApiPath('/files?' + query.toString()))
     xhr.responseType = 'json' // Đọc metadata hoặc thông báo lỗi từ FastAPI.
-    xhr.setRequestHeader('Authorization', 'Bearer ' + token) // Xác định chủ sở hữu từ access token.
-    xhr.setRequestHeader('Content-Type', 'application/pdf') // Gửi nội dung PDF thô.
+    secureRequestHeaders(undefined, token, 'application/pdf').forEach((value, name) => xhr.setRequestHeader(name, value))
     // Báo tiến độ theo kích thước gốc của tệp.
     xhr.upload.onprogress = (event) => onProgress(Math.min(100, Math.floor(event.loaded / file.size * 100))) // Tính tỷ lệ từ số byte đã gửi.
     // Chuyển sang trạng thái chờ máy chủ khi đã gửi đủ dữ liệu.
     xhr.upload.onload = () => onProgress(100) // Đã gửi xong nhưng chưa xác nhận lưu.
     // Chỉ hoàn tất khi API trả mã tạo bản ghi thành công.
     xhr.onload = () => { // Đọc phản hồi sau khi máy chủ xử lý xong.
-      if (xhr.status === 201 && xhr.response) resolve(xhr.response as SavedPdf) // Trả bản ghi đã lưu thật.
-      else reject(new ApiError(xhr.response?.detail ?? 'Máy chủ chưa lưu được tệp PDF.', xhr.status)) // Giữ lỗi để trang xử lý.
+      const isJson = hasMediaType(xhr.getResponseHeader('Content-Type'), 'application/json')
+      if (xhr.status === 201 && isJson && xhr.response) resolve(xhr.response as SavedPdf)
+      else {
+        const detail = isJson && typeof xhr.response?.detail === 'string' ? xhr.response.detail : 'Máy chủ chưa lưu được tệp PDF.'
+        reject(new ApiError(detail, xhr.status))
+      }
     } // Kết thúc nhận kết quả.
     // Trả lỗi kết nối để giao diện mở lại nút.
     xhr.onerror = () => reject(new Error('Lỗi kết nối khi tải PDF.')) // Xử lý mất mạng.
@@ -72,11 +76,14 @@ export function savePdf(file: File, token: string, onProgress: (percent: number)
 
 // Tải PDF riêng tư bằng access token của người sở hữu.
 export async function fetchSavedPdf(id: number, token: string, signal: AbortSignal): Promise<Blob> { // Nhận nội dung PDF để mở trong trình xem.
-  const response = await fetch('/api/files/' + id + '/content', { signal, headers: { Authorization: 'Bearer ' + token } })
+  const response = await secureFetch('/files/' + id + '/content', { signal }, token)
   if (!response.ok) { // Đọc lỗi thay vì mở phản hồi JSON như PDF.
     const error = await response.json().catch(() => null) // Chỉ dùng thông báo lỗi nếu có JSON.
     throw new ApiError(error?.detail ?? 'Không mở được tệp PDF.', response.status) // Giữ mã HTTP cho xử lý phiên.
   } // Kết thúc xử lý lỗi.
+  if (!hasMediaType(response.headers.get('Content-Type'), 'application/pdf')) {
+    throw new ApiError('Máy chủ chưa trả nội dung PDF.', 502)
+  }
   return response.blob()
 }
 
