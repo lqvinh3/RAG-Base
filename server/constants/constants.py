@@ -82,6 +82,14 @@ class Constants:
     DEFAULT_CHAT_SESSION_NAME = "Chưa có tên"
     LEGACY_CHAT_SESSION_NAME = "Lịch sử trước đây"
     CHAT_HISTORY_LIMIT = 100
+    CHAT_CONTEXT_MAX_BYTES = 14_000  # Giới hạn byte JSON cho dữ liệu gửi model tổng hợp.
+    CHAT_CONTEXT_HISTORY_BYTES = 4_200  # Dành phần còn lại cho trích đoạn PDF.
+    CHAT_CONTEXT_RECENT_TURNS = 2
+    CHAT_CONTEXT_RELEVANT_TURNS = 2
+    CHAT_CONTEXT_MAX_PDF_CHUNKS = 100
+    CHAT_PDF_RELEVANCE_MIN = 0.5  # Ngưỡng modelDecision1 chọn tiêu đề liên quan.
+    CHAT_SEARCH_RANK_KEY = "search_rank"  # Dùng nội bộ để chọn đoạn theo độ liên quan.
+    CHAT_CONTEXT_EXCERPT_CHARS = 1_400
     STAMP_LENGTH = 21
     STAMP_FORMAT = "%Y%m%d_%H_%M_%S_"
 

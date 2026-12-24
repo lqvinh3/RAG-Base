@@ -21,7 +21,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware  # Kiểm tra
 
 from auth import AuthenticatedUser, DbSession  # Dùng kiểu xác thực và phiên SQLite.
 from auth import access_session, dummy_hash, password_hasher, revoke_session, start_session, verified_session  # Dùng luồng xác thực và thu hồi JWT.
-from chat_with_rag_handle.chat_handle import chat_handle, chat_history_with_roles  # Chạy luồng tìm tài liệu và lưu chat.
+from chat_with_rag_handle.chat_handle import chat_handle, chat_history_with_roles, is_openrouter_region_error
 from chat_with_rag_handle.secure import ApiSecurityMiddleware, response_security_headers, secure
 from constants.constants import CONSTANTS  # Dùng giới hạn và cấu hình truy cập chung.
 from database import attach_user_chat, engine, initialize_database  # Khởi tạo dữ liệu và quản lý kết nối.
@@ -249,6 +249,9 @@ def send_chat(
             raise HTTPException(404, "Không tìm thấy phiên chat.") from None
         raise
     except (APIError, ChromaError, OSError, ValueError) as error:
+        if isinstance(error, APIError) and is_openrouter_region_error(error):
+            logger.warning("OpenRouter trả HTTP 403 vì model trả lời chưa khả dụng ở khu vực này.")
+            raise HTTPException(502, "OpenRouter chưa cung cấp model trả lời này ở khu vực của máy chủ.") from None
         logger.error("Không thể tạo câu trả lời RAG (%s).", type(error).__name__)
         raise HTTPException(502, "Chưa thể tạo câu trả lời từ tài liệu. Vui lòng thử lại.") from None
 

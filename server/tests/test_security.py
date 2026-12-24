@@ -17,7 +17,11 @@ from unittest.mock import patch
 import jwt
 from fastapi import Request
 from fastapi.testclient import TestClient
+from httpx import Request as UpstreamRequest, Response as UpstreamResponse
+from langchain_core.documents import Document
+from langchain_core.runnables import RunnableLambda
 from limits import RateLimitItemPerMinute
+from openai import PermissionDeniedError
 from pypdf import PdfWriter
 from sqlalchemy import URL, create_engine, select
 from sqlalchemy.pool import NullPool
@@ -371,6 +375,332 @@ class SecurityTests(TestCase):
         denied = self.client.get(route, headers=headers).json()[1]
         self.assertNotEqual(denied["text_chat"], answer)
         self.assertEqual(denied["citation_order"], {})
+
+    def test_search_documents_follow_step_four_order_and_keep_relevant_chunks(self):
+        rag = importlib.import_module("chat_with_rag_handle.chat_handle")
+        files = {
+            15: SimpleNamespace(fileName="A", extention=".pdf", fileNameStore="sort-A.pdf"),
+            16: SimpleNamespace(fileName="B", extention=".pdf", fileNameStore="sort-B.pdf"),
+        }
+        path = self.settings.VECTOR_PROCESS_DIR / "sort-A" / self.settings.FLATTEN_OUTPUT_NAME
+        path.parent.mkdir(parents=True)
+        # Dùng tiêu đề lặp lại trên một trang và ID node khác thứ tự dòng JSON.
+        path.write_text(json.dumps({"all_nodes_to_store_vectorDB": [
+            {"id": 21, "metadata": {"page": 10, "hierarchy": {"text": "Cuối"}}},
+            {"id": 43, "metadata": {"page": 1, "hierarchy": {"text": "Mục Z\nphần con"}}},
+            {"id": 7, "metadata": {"page": 1, "hierarchy": {"text": "Mục A"}}},
+            {"id": 28, "metadata": {"page": 1, "hierarchy": {"text": "Mục Z phần con"}}},
+            {"id": 31, "metadata": {"page": 2, "hierarchy": {"text": "Sau"}}},
+        ]}, ensure_ascii=False), encoding="utf-8")
+        rows = [
+            {
+                "id": index, "id_node": node, "file_id": file_id, "collection_id": str(file_id),
+                "page": page, "hierarchy_text": heading, "text_to_vector": f"Đoạn {index}",
+            }
+            for index, (file_id, page, node, heading) in enumerate([
+                (16, 10, 1, "Tệp B"),
+                (15, 10, 21, "Cuối"),
+                (15, 2, 31, "Sau"),
+                (15, 1, 28, "Mục Z phần con"),
+                (15, 1, 5, "Mục thiếu"),
+                (15, 1, 7, "Mục A"),
+                (15, 1, 43, "[Mục Z phần con]"),
+                (16, None, 6, "Không rõ trang"),
+                (16, 2, 3, "Trang 2"),
+            ], 1)
+        ]
+        ranked = [{"index": 0, "fileName": "B.pdf", "nodeId": 1}, {"index": 2, "fileName": "A.pdf", "nodeId": 31}]
+        with patch.object(rag, "getRowsMatchingFromAI", return_value=ranked):
+            documents = rag._documents_from_search_results("Mẫu", rows, SimpleNamespace(), files)
+        self.assertEqual([document.id for document in documents], ["7", "6", "4", "5", "3", "2", "9", "1", "8"])
+
+        # Danh sách tiêu đề giữ nguyên thứ tự Document, giới hạn chỉ áp dụng cho nội dung đã chọn.
+        encoded, sources = rag._build_answer_context("Mẫu", documents, [], files)
+        context = json.loads(encoded)
+        self.assertEqual(context["pdf_chunks"], [rag.read_hierarchy_text(doc.metadata["hierarchy"]) for doc in documents])
+        with patch.object(type(self.settings), "CHAT_CONTEXT_MAX_PDF_CHUNKS", 2):
+            chunks, _ = rag._selected_pdf_evidence(list(range(1, len(documents) + 1)), documents, context, sources, files, "")
+        self.assertEqual([chunk["text"] for chunk in chunks], ["Đoạn 3", "Đoạn 1"])
+
+    def test_keyword_search_returns_pdf_order_from_step_four(self):
+        rag = importlib.import_module("chat_with_rag_handle.chat_handle")
+        temp = Path(self.enterContext(TemporaryDirectory(prefix="keyword-step-four-")))
+        db_file = temp / "chroma.sqlite3"
+        files = {15: SimpleNamespace(fileNameStore="keyword-example.pdf")}
+        # Step 04 đặt Z trước A. ID Chroma và thứ tự chữ cái đều không biểu thị thứ tự đọc này.
+        chunks = [
+            (1, 10, "Quyền ở cuối"),
+            (2, 1, "Quyền A"),
+            (3, 2, "Quyền ở trang hai"),
+            (4, 1, "Quyền Z"),
+            (5, 1, "Phụ lục"),
+        ]
+        report = self.settings.VECTOR_PROCESS_DIR / "keyword-example" / self.settings.FLATTEN_OUTPUT_NAME
+        report.parent.mkdir(parents=True)
+        report.write_text(json.dumps({"all_nodes_to_store_vectorDB": [
+            {"id": node_id, "metadata": {"page": page, "hierarchy": {"text": title}}}
+            for node_id, page, title in [chunks[3], chunks[1], chunks[2], chunks[0], chunks[4]]
+        ]}, ensure_ascii=False), encoding="utf-8")
+
+        # Tạo các bảng tối thiểu mà truy vấn đọc, rồi gọi hàm tìm theo từ khóa thật.
+        with closing(connect(db_file)) as db, db:
+            db.executescript("""
+                CREATE TABLE segments (id TEXT, collection TEXT);
+                CREATE TABLE embeddings (id INTEGER, embedding_id TEXT, segment_id TEXT);
+                CREATE TABLE embedding_metadata (id INTEGER, key TEXT, string_value TEXT, int_value INTEGER);
+                INSERT INTO segments VALUES ('segment-a', 'collection-a');
+            """)
+            for chunk_id, page, title in chunks:
+                db.execute("INSERT INTO embeddings VALUES (?, ?, 'segment-a')", (chunk_id, str(chunk_id)))
+                db.executemany("INSERT INTO embedding_metadata VALUES (?, ?, ?, ?)", [
+                    (chunk_id, "hierarchy_text", title, None),
+                    (chunk_id, "chroma:document", f"Đoạn {chunk_id}", None),
+                    (chunk_id, "page", None, page),
+                ])
+        with patch.object(rag, "chroma_sqlite_path", return_value=db_file):
+            result = rag.find_hierarchy_text_ByWordsInQuestion("quyen", {"collection-a": ("index-a", 15)}, files)
+        self.assertEqual([row["id_node"] for row in result], [4, 2, 3, 1])
+        self.assertEqual([row["page"] for row in result], [1, 1, 2, 10])
+        self.assertTrue(all(row["word"] == "quyen" for row in result))
+
+    def test_answer_prompt_bounds_context_and_preserves_citations(self):
+        # Mô phỏng nhiều đoạn trùng và một lượt cũ có liên quan đến câu hỏi mới.
+        rag = importlib.import_module("chat_with_rag_handle.chat_handle")
+        files = {1: SimpleNamespace(fileName="Hướng dẫn", extention=".pdf")}
+        hierarchy = "Hồ sơ"
+        first = Document(
+            page_content=f"[{hierarchy}] Cần chuẩn bị bản chính.",
+            metadata={"fieldUpload_id": 1, "page": 2, "hierarchy": hierarchy},
+        )
+        untitled = Document(page_content="Đoạn thiếu tiêu đề.", metadata={"fieldUpload_id": 1, "page": 2, "hierarchy": ""})
+        documents = [first, first, untitled] + [
+            Document(
+                page_content=f"[Mục {index}] Đoạn trang {index}. " + ("Điều kiện áp dụng và giấy tờ cần chuẩn bị. " * 80),
+                metadata={"fieldUpload_id": 1, "page": index, "hierarchy": f"Mục {index}"},
+            )
+            for index in range(3, 200)
+        ]
+        history = [
+            (SimpleNamespace(id=1, role="user", text_chat="Giấy phép"), set()),
+            (SimpleNamespace(id=2, role="a.i", text_chat="[Hướng dẫn.pdf, trang 3]\nĐiều kiện giấy phép."), {1}),
+            (SimpleNamespace(id=3, role="user", text_chat="Lịch nghỉ lễ"), set()),
+            (SimpleNamespace(id=4, role="a.i", text_chat="Không có nguồn"), set()),
+            (SimpleNamespace(id=5, role="user", text_chat="Bản công chứng"), set()),
+            (SimpleNamespace(id=6, role="user", text_chat="Bản chính"), set()),
+        ]
+
+        question = "Hồ sơ giấy phép"
+        encoded, _ = rag._build_answer_context(question, documents, history, files)
+        context = json.loads(encoded)
+        self.assertEqual(len(context["pdf_chunks"]), len(documents))
+        self.assertEqual(context["pdf_chunks"][:4], ["Hồ sơ", "Hồ sơ", "", "Mục 3"])
+        self.assertNotIn("Cần chuẩn bị bản chính.", encoded)
+        self.assertEqual([record["text_chat"] for record in context["history"] if record["role"] == "user"],
+                         ["Giấy phép", "Bản công chứng", "Bản chính"])
+        ids = [source["source_id"] for source in context["sources"]]
+        self.assertEqual(ids, list(range(1, len(ids) + 1)))
+        history_id = next(record["source_ids"][0] for record in context["history"] if record["source_ids"])
+
+        calls = []
+        queried_indexes = []
+        late_index = context["pdf_chunks"].index("Mục 65") + 1
+
+        def fake_model(prompt):
+            # Mỗi lần gọi model chat phải nhận đúng dữ liệu của bước hiện tại.
+            instructions = prompt.messages[0].content
+            message = prompt.messages[-1].content
+            if "Lịch sử (JSON):\n" in instructions:
+                calls.append("history")
+                self.assertEqual(prompt.messages[0].type, "system")
+                self.assertEqual(prompt.messages[-1].type, "human")
+                self.assertEqual(message, f"Câu hỏi:\n{question}")
+                self.assertEqual(json.loads(instructions.split("Lịch sử (JSON):\n", 1)[1]), [
+                    {"role": item["role"], "text_chat": item["text_chat"]} for item in context["history"]
+                ])
+                return "Điều kiện giấy phép."
+
+            calls.append("combine")
+            evidence_json = message.split("Kết quả đã chọn (JSON):\n", 1)[1]
+            self.assertLessEqual(len(evidence_json.encode("utf-8")), self.settings.CHAT_CONTEXT_MAX_BYTES)
+            evidence = json.loads(evidence_json)
+            self.assertEqual(evidence["history_answer"], "Điều kiện giấy phép.")
+            self.assertEqual(len(evidence["pdf_chunks"]), 2)
+            self.assertEqual(evidence["pdf_chunks"][0]["text"], "Cần chuẩn bị bản chính.")
+            self.assertTrue(evidence["pdf_chunks"][1]["text"].startswith("Đoạn trang 65."))
+            expected_sources = {history_id, *(chunk["source_id"] for chunk in evidence["pdf_chunks"])}
+            self.assertEqual({source["source_id"] for source in evidence["sources"]}, expected_sources)
+            return json.dumps({"sections": [
+                {"source_id": evidence["pdf_chunks"][0]["source_id"], "text": "Chuẩn bị bản chính."},
+            ]}, ensure_ascii=False)
+
+        def fake_decision(**kwargs):
+            calls.append("pdf")
+            self.assertEqual(kwargs["model"], "fixture-decision")
+            self.assertEqual(set(kwargs["state"]), {"câu_hỏi", "các_đoạn"})
+            self.assertEqual(kwargs["state"]["câu_hỏi"], question)
+            indexes = [int(index) for index in kwargs["questions"]]
+            queried_indexes.extend(indexes)
+            self.assertLessEqual(len(indexes), self.settings.HEADING_DECISION_BATCH_SIZE)
+            self.assertEqual(kwargs["state"]["các_đoạn"].splitlines(), [
+                f"{index}. {context['pdf_chunks'][index - 1]}" for index in indexes
+            ])
+            # Hai tiêu đề trùng cùng được chọn và một tiêu đề ở nhóm sau vẫn giữ đúng index.
+            return SimpleNamespace(truncated=False, answers={
+                str(index): SimpleNamespace(type="noul", noul=score)
+                for index, score in ((late_index, 0.9), (2, 0.85), (1, 0.8), (4, 0.2), (999, 0.99))
+            })
+
+        config = SimpleNamespace(modelDecision1="fixture-decision", keys=[SimpleNamespace(key="fixture")], baseUrl="https://example.test")
+        with (
+            patch.object(rag, "_chat_model", return_value=RunnableLambda(fake_model)),
+            patch.object(type(self.settings), "openrouter", config),
+            patch.object(rag, "OpenRouter") as router,
+        ):
+            router.return_value.__enter__.return_value.decisions.create.side_effect = fake_decision
+            answer, used_files = rag.step_03_get_result(question, documents, history, files)
+        self.assertEqual(calls[0], "history")
+        self.assertEqual(calls[-1], "combine")
+        self.assertGreater(calls.count("pdf"), 1)
+        self.assertEqual(queried_indexes, [
+            index for index, value in enumerate(context["pdf_chunks"], 1) if value
+        ])
+        self.assertIn("[Hướng dẫn.pdf, trang 2]", answer)
+        self.assertIn("Chuẩn bị bản chính.", answer)
+        self.assertEqual(used_files, {1})
+
+    def test_chat_history_plain_text_keeps_the_matching_citation(self):
+        # Một lời đáp cũ có nhiều trang. Chỉ lấy nguồn chứa đoạn văn bản mà model trả về.
+        rag = importlib.import_module("chat_with_rag_handle.chat_handle")
+        files = {1: SimpleNamespace(fileName="Mẫu", extention=".pdf")}
+        history = [
+            (SimpleNamespace(id=1, role="user", text_chat="Hỏi thủ tục"), set()),
+            (SimpleNamespace(
+                id=2, role="a.i", text_chat=(
+                    "[Mẫu.pdf, trang 1]\nMục trích dẫn: Phần A\nCần bản sao.\n\n"
+                    "[Mẫu.pdf, trang 2]\nMục trích dẫn: Phần B\nThời hạn là hai ngày.\n\n"
+                    "Mục trích dẫn: Phần C\nNộp tại phòng tiếp nhận."
+                ),
+            ), {1}),
+        ]
+
+        def fake_model(prompt):
+            message = prompt.messages[-1].content
+            if "Lịch sử (JSON):\n" in prompt.messages[0].content:
+                self.assertEqual(message, "Câu hỏi:\nBao lâu?")
+                return "Thời hạn là hai ngày."
+
+            evidence = json.loads(message.split("Kết quả đã chọn (JSON):\n", 1)[1])
+            self.assertEqual(evidence["history_answer"], "Thời hạn là hai ngày.")
+            self.assertEqual(evidence["pdf_chunks"], [])
+            self.assertEqual(evidence["sources"], [
+                {"source_id": 2, "citation": "[Mẫu.pdf, trang 2]", "hierarchy": "Phần B"},
+            ])
+            return '{"sections":[{"source_id":2,"text":"Thời hạn là hai ngày."}]}'
+
+        with patch.object(rag, "_chat_model", return_value=RunnableLambda(fake_model)):
+            answer, files_used = rag.step_03_get_result("Bao lâu?", [], history, files)
+        self.assertIn("[Mẫu.pdf, trang 2]", answer)
+        self.assertIn("Phần B", answer)
+        self.assertEqual(files_used, {1})
+
+        with patch.object(rag, "_chat_model", return_value=RunnableLambda(lambda _prompt: "no_ans")):
+            answer, files_used = rag.step_03_get_result("Ai ký?", [], history, files)
+        self.assertEqual((answer, files_used), (rag.NO_RELEVANT_REPLY, set()))
+
+    def test_history_retains_definition_after_excerpt_limit(self):
+        rag = importlib.import_module("chat_with_rag_handle.chat_handle")
+        files = {15: SimpleNamespace(fileName="Luật Doanh nghiệp", extention=".pdf")}
+        question = "Vốn điều lệ là gì"
+        definition = "Vốn điều lệ là tổng giá trị tài sản đã góp hoặc cam kết góp."
+        citation = "[Luật Doanh nghiệp.pdf, trang 5]"
+        heading = "Điều 4 Giải thích từ ngữ - 34"
+        # Nội dung cần tìm ở cuối câu trả lời cũ, sau giới hạn cắt đầu đoạn.
+        old_answer = (
+            "[Luật Doanh nghiệp.pdf, trang 1]\nMục trích dẫn: Thành lập\n"
+            "Thành viên góp vốn điều lệ khi thành lập. "
+            + "Nội dung khác trong phần giải thích. " * 100
+            + "\n\n" + citation + "\nMục trích dẫn: " + heading + "\n" + definition
+        )
+        self.assertGreater(old_answer.index(definition), self.settings.CHAT_CONTEXT_EXCERPT_CHARS)
+        messages = [
+            ("user", "Giải thích các từ ngữ", set()),
+            ("a.i", old_answer, {15}),
+            ("user", "Thủ tục đăng ký", set()),
+            ("a.i", "[Luật Doanh nghiệp.pdf, trang 2]\n" + "Thủ tục đăng ký. " * 150, {15}),
+            ("user", "Thủ tục đổi tên", set()),
+            ("a.i", "[Luật Doanh nghiệp.pdf, trang 3]\n" + "Thủ tục đổi tên. " * 150, {15}),
+        ]
+        history = [(SimpleNamespace(id=index, role=role, text_chat=text), ids)
+                   for index, (role, text, ids) in enumerate(messages, 1)]
+
+        encoded, _ = rag._build_answer_context(question, [], history, files)
+        context = json.loads(encoded)
+        item = next(item for item in context["history"] if definition in item["text_chat"])
+        self.assertEqual(item["text_chat"], f"{citation}\nMục trích dẫn: {heading}\n{definition}")
+        expected_id = item["source_ids"][0]
+
+        def fake_model(prompt):
+            instructions, human = (message.content for message in prompt.messages)
+            if "Lịch sử (JSON):\n" in instructions:
+                payload = json.loads(instructions.split("Lịch sử (JSON):\n", 1)[1])
+                self.assertEqual(human, f"Câu hỏi:\n{question}")
+                self.assertTrue(any(definition in record["text_chat"] for record in payload))
+                return definition
+            evidence = json.loads(human.split("Kết quả đã chọn (JSON):\n", 1)[1])
+            self.assertEqual(evidence["sources"], [{"source_id": expected_id, "citation": citation, "hierarchy": heading}])
+            return json.dumps({"sections": [{"source_id": expected_id, "text": definition}]}, ensure_ascii=False)
+
+        with patch.object(rag, "_chat_model", return_value=RunnableLambda(fake_model)):
+            answer, used_files = rag.step_03_get_result(question, [], history, files)
+        self.assertIn(definition, answer)
+        self.assertIn(citation, answer)
+        self.assertEqual(used_files, {15})
+
+    def test_chat_combine_rejects_pdf_source_not_selected(self):
+        rag = importlib.import_module("chat_with_rag_handle.chat_handle")
+        files = {1: SimpleNamespace(fileName="Mẫu", extention=".pdf")}
+        documents = [
+            Document(
+                page_content=f"Đoạn {index}",
+                metadata={"fieldUpload_id": 1, "page": index, "hierarchy": f"Mục {index}"},
+            )
+            for index in (1, 2)
+        ]
+        invented = rag.DocumentAnswer(sections=[rag.AnswerSection(source_id=2, text="Đoạn bị loại.")])
+        with (
+            patch.object(rag, "_chat_model", side_effect=AssertionError("Lịch sử trống không gọi model")),
+            patch.object(rag, "step_03_get_answer_in_pdf_chunks", return_value=[1]),
+            patch.object(rag, "step_03_get_answer_combine", return_value=invented),
+        ):
+            with self.assertRaisesRegex(ValueError, "ngoài các đoạn"):
+                rag.step_03_get_result("Mẫu", documents, [], files)
+
+    def test_chat_reports_region_restriction_and_continues_keyword_search(self):
+        # Dùng phản hồi mẫu để phân biệt lỗi khu vực với lỗi quyền chung.
+        request = UpstreamRequest("POST", "https://openrouter.ai/api/v1/chat/completions")
+        response = UpstreamResponse(403, request=request)
+        region_error = PermissionDeniedError(
+            "HTTP 403", response=response, body={"error": {"message": "This model is not available in your region."}},
+        )
+        other_error = PermissionDeniedError("Permission denied", response=response, body=None)
+        headers, _ = self.register()
+        session = self.add_chat_session(headers)
+        url = f"/api/chat?phien_chat={session['id']}"
+        body = {"text_chat": "Câu hỏi mẫu"}
+        with patch.object(self.backend, "chat_handle", side_effect=[region_error, other_error]):
+            regional = self.client.post(url, headers=headers, json=body)
+            generic = self.client.post(url, headers=headers, json=body)
+        self.assertEqual(regional.status_code, 502, regional.text)
+        self.assertIn("khu vực", regional.json()["detail"])
+        self.assertEqual(generic.status_code, 502, generic.text)
+        self.assertEqual(generic.json()["detail"], "Chưa thể tạo câu trả lời từ tài liệu. Vui lòng thử lại.")
+
+        # Lỗi tạo vector vẫn cho phép luồng chính tiếp tục với kết quả tìm từ khóa.
+        rag = importlib.import_module("chat_with_rag_handle.chat_handle")
+        with patch.object(rag, "step_01_create_vt_to_find", side_effect=region_error):
+            with self.assertLogs(rag.logger.name, "WARNING") as logs:
+                self.assertEqual(rag.findByVtDB_question("Mẫu", SimpleNamespace(), {"fixture": ("index", 1)}), [])
+        self.assertIn("Tiếp tục tìm theo từ khóa", logs.output[0])
 
     def test_headers_and_no_store(self):
         response = self.client.get("/api/files")
