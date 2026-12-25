@@ -1,7 +1,6 @@
 import re  # Chuẩn hóa tên dùng để ghi tệp trên máy chủ.
 from contextlib import ExitStack, closing
 from datetime import datetime, timedelta, timezone  # Sinh tên tệp theo mốc UTC và xử lý trùng mili giây.
-from logging import getLogger  # Ghi lỗi dọn tệp tạm trên máy chủ.
 from pathlib import Path  # Thao tác với thư mục PDF và tệp tạm.
 from shutil import rmtree
 from sqlite3 import Error as SQLiteError, connect
@@ -35,9 +34,10 @@ from model.roles import format_roles
 from model.schemas import CreateVectorDb, FileUploadRead, RoleSelection, VectorDbJob  # Chỉ trả dữ liệu mà giao diện cần.
 from model.timestamps import format_stamp  # Dùng cùng định dạng thời gian với SQLite.
 from ORM.ORM_fileUpload import FileUpload  # Ánh xạ bảng fileUpload.
+from server_logging import get_server_logger
 
 router = APIRouter(prefix="/api/files", tags=["PDF"])  # Gom các API của danh sách PDF.
-logger = getLogger(__name__)  # Dùng nhật ký của mô-đun quản lý PDF.
+logger = get_server_logger(__name__)  # Dùng nhật ký của mô-đun quản lý PDF.
 
 
 # Đọc số trang từ tệp tạm trước khi ghi bản ghi vào SQLite.

@@ -1,12 +1,12 @@
 import asyncio
 from collections.abc import Callable, Iterable
 from concurrent.futures import ThreadPoolExecutor
-from logging import getLogger
 from pathlib import Path
 from threading import RLock
 
 from constants.constants import CONSTANTS
 from model.schemas import VectorDbJob
+from server_logging import get_server_logger
 
 from .step_01_process_pdf_indent import process_pdf_indent
 from .step_02_DanhGia_Evaluate_EachPagePDF import step_02_DanhGia_Evaluate_EachPagePDF
@@ -15,7 +15,7 @@ from .step_04_flatten_json_to_store_vectorDB import step_04_flatten_json_to_stor
 from .step_05_save_vt_db_chromadb import read_vector_progress, save_vt_db_chromadb
 
 
-logger = getLogger(__name__)
+logger = get_server_logger(__name__)
 vector_jobs_lock = RLock()
 jobs: dict[tuple[int, int], VectorDbJob] = {}
 # Chạy PyMuPDF tuần tự trong một luồng nền và giữ API phản hồi ngay.

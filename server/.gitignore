@@ -13,3 +13,4 @@ vinh-test-dont-care
 /key2.json
 /create_vector_db_process/
 /ChromaDB/
+/log/log_*.txt

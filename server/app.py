@@ -1,7 +1,7 @@
 from collections.abc import AsyncIterator  # Khai báo kiểu cho vòng đời FastAPI.
 from contextlib import asynccontextmanager  # Chuẩn bị cơ sở dữ liệu khi ứng dụng khởi động.
-from logging import getLogger  # Ghi lỗi dịch vụ RAG trên server.
 from mimetypes import add_type  # Khai báo kiểu JavaScript module cho worker PDF.
+from sqlite3 import Error as SQLiteError
 from sqlite3 import SQLITE_CONSTRAINT_FOREIGNKEY, SQLITE_CONSTRAINT_UNIQUE  # Phân biệt lỗi trùng số điện thoại với lỗi SQLite khác.
 from typing import Annotated  # Khai báo tham số xác thực và cookie.
 
@@ -15,7 +15,7 @@ from fastapi.staticfiles import StaticFiles  # Phục vụ bản React đã đó
 from openai import APIError  # Nhận lỗi OpenRouter qua LangChain.
 from secure.middleware import SecureASGIMiddleware  # Áp dụng các header cho phản hồi API và trang web.
 from sqlalchemy import delete, func, select  # Dùng truy vấn SQLAlchemy có tham số.
-from sqlalchemy.exc import IntegrityError  # Bắt lỗi ràng buộc khi lưu tài khoản.
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError  # Bắt lỗi ràng buộc và truy vấn dữ liệu.
 from starlette.exceptions import HTTPException as StarletteHTTPException  # Nhận lỗi không tìm thấy từ máy chủ tệp tĩnh.
 from starlette.middleware.trustedhost import TrustedHostMiddleware  # Kiểm tra Host của yêu cầu.
 
@@ -32,19 +32,26 @@ from model.schemas import (
 from ORM.ORM_chat import Chat  # Nhập thực thể bảng chat.
 from ORM.ORM_phien_chat import ChatSession  # Nhập bảng phiên của tài khoản.
 from ORM.ORM_user import User  # Nhập thực thể bảng user.
+from server_logging import error_log_fields, get_server_logger
 from uploads import router as uploads_router  # Đăng ký các API lưu, liệt kê và mở PDF.
 
-logger = getLogger(__name__)  # Giữ lỗi xử lý chat trong nhật ký server.
+logger = get_server_logger(__name__)  # Giữ lỗi xử lý chat trong nhật ký server.
 
 
 # Tạo bảng SQLite và mở khóa JWT trước khi xử lý yêu cầu.
 @asynccontextmanager  # Đăng ký luồng khởi tạo và dọn kết nối.
 async def lifespan(application: FastAPI) -> AsyncIterator[None]:  # Quản lý vòng đời ứng dụng.
-    application.state.jwt_key = initialize_database()  # Tạo dữ liệu code first và đọc khóa bí mật.
+    try:
+        application.state.jwt_key = initialize_database()  # Tạo dữ liệu code first và đọc khóa bí mật.
+    except Exception as error:
+        logger.error("Không thể khởi động máy chủ chat (%s).", type(error).__name__, extra=error_log_fields(error))
+        raise
+    logger.info("Máy chủ chat đã khởi động.")
     try:  # Giữ khối dọn tài nguyên khi dừng máy chủ.
         yield  # Bắt đầu nhận yêu cầu HTTP.
     finally:  # Dọn tài nguyên kể cả khi máy chủ dừng do lỗi.
         engine.dispose()  # Đóng các kết nối SQLite đang rảnh.
+        logger.info("Máy chủ chat đã dừng.")
 
 
 app = FastAPI(title="Chat SQLite", lifespan=lifespan, openapi_url=None)  # Phục vụ API cho ứng dụng cục bộ.
@@ -242,18 +249,29 @@ def send_chat(
         _require_chat_session(phien_chat, db)
         messages = chat_handle(data.text_chat, user.id, phien_chat, db)
         return _chat_messages(messages, user.id, phien_chat, db)
-    except IntegrityError as error:
-        # Phiên có thể đã bị xóa ở tab khác trong lúc chờ AI trả lời.
-        if getattr(error.orig, "sqlite_errorcode", None) == SQLITE_CONSTRAINT_FOREIGNKEY:
-            db.rollback()
-            raise HTTPException(404, "Không tìm thấy phiên chat.") from None
+    except HTTPException:
         raise
+    except (SQLAlchemyError, SQLiteError) as error:
+        # Phiên có thể đã bị xóa ở tab khác trong lúc chờ AI trả lời.
+        if (
+            isinstance(error, IntegrityError)
+            and getattr(error.orig, "sqlite_errorcode", None) == SQLITE_CONSTRAINT_FOREIGNKEY
+        ):
+            raise HTTPException(404, "Không tìm thấy phiên chat.") from None
+        logger.error("Lỗi truy cập cơ sở dữ liệu chat (%s).", type(error).__name__, extra=error_log_fields(error))
+        raise HTTPException(500, "Chưa thể đọc hoặc lưu dữ liệu chat. Vui lòng thử lại.") from None
     except (APIError, ChromaError, OSError, ValueError) as error:
         if isinstance(error, APIError) and is_openrouter_region_error(error):
-            logger.warning("OpenRouter trả HTTP 403 vì model trả lời chưa khả dụng ở khu vực này.")
+            logger.warning(
+                "OpenRouter trả HTTP 403 vì model trả lời chưa khả dụng ở khu vực này.",
+                extra=error_log_fields(error),
+            )
             raise HTTPException(502, "OpenRouter chưa cung cấp model trả lời này ở khu vực của máy chủ.") from None
-        logger.error("Không thể tạo câu trả lời RAG (%s).", type(error).__name__)
+        logger.error("Không thể tạo câu trả lời RAG (%s).", type(error).__name__, extra=error_log_fields(error))
         raise HTTPException(502, "Chưa thể tạo câu trả lời từ tài liệu. Vui lòng thử lại.") from None
+    except Exception as error:
+        logger.error("Lỗi ngoài dự kiến khi xử lý chat (%s).", type(error).__name__, extra=error_log_fields(error))
+        raise HTTPException(500, "Chưa thể xử lý lượt chat. Vui lòng thử lại.") from None
 
 
 app.include_router(uploads_router)  # Ưu tiên các tuyến PDF trước khi phục vụ bản build React.

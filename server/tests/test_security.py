@@ -38,6 +38,7 @@ class SecurityTests(TestCase):
         cls.enterClassContext(patch.object(type(cls.settings), "UPLOAD_DIR", temp / "uploads"))
         cls.enterClassContext(patch.object(type(cls.settings), "CHROMA_DIR", temp / "ChromaDB"))
         cls.enterClassContext(patch.object(type(cls.settings), "VECTOR_PROCESS_DIR", temp / "processing"))
+        cls.enterClassContext(patch.object(type(cls.settings), "LOG_DIR", temp / "log"))
         cls.backend = importlib.import_module("app")
         cls.auth = importlib.import_module("auth")
         cls.db = importlib.import_module("database")
@@ -284,24 +285,25 @@ class SecurityTests(TestCase):
         self.assertEqual(self.client.patch(file_route + "/role", headers=headers, json={"roles": [3]}).status_code, 200)
         rag = importlib.import_module("chat_with_rag_handle.chat_handle")
         histories = []
+        answer = f"[Mẫu {self.case_id}.pdf, trang 1]\nTrả lời từ PDF"
 
-        def create_answer(_question, _documents, history, _files):
-            # Đọc ORM trước khi giao dịch kiểm tra quyền lần cuối làm hết hạn đối tượng.
-            histories.append([(message.text_chat, ids) for message, ids in history])
-            return "Trả lời từ PDF", {file_id}
+        def search_history(_question, history):
+            histories.append([message["text_chat"] for message in history])
+            return ""
 
         with (
             patch.object(type(self.settings), "openrouter", SimpleNamespace()),
             patch.object(self.guard.secure, "_question_is_sensitive", return_value=False),
             patch.object(rag, "chroma_store_exists", return_value=False),
-            patch.object(rag, "step_03_get_result", side_effect=create_answer),
+            patch.object(rag, "get_answer_in_history", side_effect=search_history),
+            patch.object(rag, "step_03_get_result", return_value=(answer, {file_id})),
         ):
             for question in ("Câu hỏi thứ nhất", "Câu hỏi tiếp theo"):
                 response = self.client.post(route, headers=headers, json={"text_chat": question})
                 self.assertEqual(response.status_code, 201, response.text)
             separate = self.client.post(f"/api/chat?phien_chat={isolated['id']}", headers=headers, json={"text_chat": "Phiên khác"})
             self.assertEqual(separate.status_code, 201, separate.text)
-        self.assertEqual(histories, [[], [("Câu hỏi thứ nhất", set()), ("Trả lời từ PDF", {file_id})], []])
+        self.assertEqual(histories, [[], ["Câu hỏi thứ nhất", answer], []])
 
         # Thay quyền và xóa PDF vẫn giữ nguồn đã chốt trong tệp chat của tài khoản.
         self.assertEqual(self.client.patch(file_route + "/role", headers=headers, json={"roles": [4]}).status_code, 200)
@@ -309,8 +311,76 @@ class SecurityTests(TestCase):
         history = self.client.get(route, headers=headers)
         self.assertEqual(history.status_code, 200, history.text)
         self.assertEqual([message["text_chat"] for message in history.json()], [
-            "Câu hỏi thứ nhất", "Trả lời từ PDF", "Câu hỏi tiếp theo", "Trả lời từ PDF",
+            "Câu hỏi thứ nhất", answer, "Câu hỏi tiếp theo", answer,
         ])
+
+    def test_chat_uses_complete_history_before_merging_vector_and_keyword_rows(self):
+        headers, _ = self.register()
+        session = self.add_chat_session(headers)
+        route = f"/api/chat?phien_chat={session['id']}"
+        file_id = self.upload(headers)
+        self.assertEqual(self.client.patch(f"/api/files/{file_id}/role", headers=headers, json={"roles": [3]}).status_code, 200)
+        rag = importlib.import_module("chat_with_rag_handle.chat_handle")
+        filename = f"Mẫu {self.case_id}.pdf"
+        definition = "Vốn điều lệ là tổng giá trị tài sản đã góp hoặc cam kết góp."
+        citation = f"[{filename}, trang 1]"
+        saved_answer = f"{citation}\nMục trích dẫn: Giải thích từ ngữ\n{definition}"
+        complete_question = "Vốn điều lệ là gì?"
+        incomplete_question = "Vốn điều lệ là gì và thời hạn góp vốn bao lâu?"
+
+        # Giả lập kết quả tìm kiếm trùng ID 2. Giữ đúng thứ tự đọc khi dựng Document.
+        collections = {"example": ("collection", file_id)}
+        rows = [
+            {
+                "id": index, "id_node": index, "file_id": file_id, "collection_id": "example",
+                "page": index, "hierarchy_text": f"Mục {index}", "text_to_vector": f"Đoạn {index}",
+            }
+            for index in (1, 2, 3)
+        ]
+        vector_rows, keyword_rows = [rows[1], rows[0]], rows[1:]
+
+        def history_model(prompt):
+            question = prompt.messages[-1].content
+            self.assertIn(definition, prompt.messages[0].content)
+            return definition if question.endswith(complete_question) else "no_ans"
+
+        with (
+            patch.object(type(self.settings), "openrouter", SimpleNamespace(modelEmbedding="fixture")),
+            patch.object(self.guard.secure, "_question_is_sensitive", return_value=False),
+            patch.object(rag, "_chat_model", return_value=RunnableLambda(history_model)),
+            patch.object(rag, "chroma_store_exists", return_value=False) as has_chroma,
+            patch.object(rag, "open_chroma_store"),
+            patch.object(rag, "_find_user_collections", return_value=collections),
+            patch.object(rag, "findByVtDB_question", return_value=vector_rows) as vector_search,
+            patch.object(rag, "find_hierarchy_text_ByWordsInQuestion", return_value=keyword_rows) as keyword_search,
+            patch.object(rag, "step_03_get_result", return_value=(saved_answer, {file_id})) as generate,
+        ):
+            seed = self.client.post(route, headers=headers, json={"text_chat": "Giải thích từ ngữ trong tài liệu."})
+            self.assertEqual(seed.status_code, 201, seed.text)
+            has_chroma.reset_mock()
+            generate.reset_mock()
+
+            complete = self.client.post(route, headers=headers, json={"text_chat": complete_question})
+            self.assertEqual(complete.status_code, 201, complete.text)
+            self.assertEqual(complete.json()[1]["text_chat"], saved_answer)
+            has_chroma.assert_not_called()
+            vector_search.assert_not_called()
+            keyword_search.assert_not_called()
+            generate.assert_not_called()
+
+            has_chroma.return_value = True
+            incomplete = self.client.post(route, headers=headers, json={"text_chat": incomplete_question})
+            self.assertEqual(incomplete.status_code, 201, incomplete.text)
+            vector_search.assert_called_once()
+            keyword_search.assert_called_once()
+            self.assertEqual(keyword_search.call_args.kwargs["allowed_file_ids"], {file_id})
+            generate.assert_called_once()
+            question, documents, _ = generate.call_args.args
+            self.assertEqual(question, incomplete_question)
+            self.assertEqual([document.id for document in documents], ["1", "2", "3"])
+
+        history = self.client.get(route, headers=headers).json()
+        self.assertEqual([message["text_chat"] for message in history[2:4]], [complete_question, saved_answer])
 
     def test_chat_citation_order_uses_step_four_for_new_and_saved_answers(self):
         # Chuẩn bị Step 04 có thứ tự khác câu trả lời, gồm mục lặp ở một trang khác.
@@ -376,7 +446,7 @@ class SecurityTests(TestCase):
         self.assertNotEqual(denied["text_chat"], answer)
         self.assertEqual(denied["citation_order"], {})
 
-    def test_search_documents_follow_step_four_order_and_keep_relevant_chunks(self):
+    def test_search_documents_follow_step_four_order_in_pdf_context(self):
         rag = importlib.import_module("chat_with_rag_handle.chat_handle")
         files = {
             15: SimpleNamespace(fileName="A", extention=".pdf", fileNameStore="sort-A.pdf"),
@@ -409,24 +479,21 @@ class SecurityTests(TestCase):
                 (16, 2, 3, "Trang 2"),
             ], 1)
         ]
-        ranked = [{"index": 0, "fileName": "B.pdf", "nodeId": 1}, {"index": 2, "fileName": "A.pdf", "nodeId": 31}]
-        with patch.object(rag, "getRowsMatchingFromAI", return_value=ranked):
-            documents = rag._documents_from_search_results("Mẫu", rows, SimpleNamespace(), files)
+        documents = rag._documents_from_search_results(rows, files)
         self.assertEqual([document.id for document in documents], ["7", "6", "4", "5", "3", "2", "9", "1", "8"])
 
-        # Danh sách tiêu đề giữ nguyên thứ tự Document, giới hạn chỉ áp dụng cho nội dung đã chọn.
-        encoded, sources = rag._build_answer_context("Mẫu", documents, [], files)
-        context = json.loads(encoded)
-        self.assertEqual(context["pdf_chunks"], [rag.read_hierarchy_text(doc.metadata["hierarchy"]) for doc in documents])
-        with patch.object(type(self.settings), "CHAT_CONTEXT_MAX_PDF_CHUNKS", 2):
-            chunks, _ = rag._selected_pdf_evidence(list(range(1, len(documents) + 1)), documents, context, sources, files, "")
-        self.assertEqual([chunk["text"] for chunk in chunks], ["Đoạn 3", "Đoạn 1"])
+        # Ngữ cảnh PDF giữ nguyên thứ tự và nguyên văn từng đoạn đã tìm được.
+        chunks, _ = rag._build_pdf_context(documents, files)
+        self.assertEqual([chunk["text"] for chunk in chunks], [document.page_content for document in documents])
 
     def test_keyword_search_returns_pdf_order_from_step_four(self):
         rag = importlib.import_module("chat_with_rag_handle.chat_handle")
         temp = Path(self.enterContext(TemporaryDirectory(prefix="keyword-step-four-")))
         db_file = temp / "chroma.sqlite3"
-        files = {15: SimpleNamespace(fileNameStore="keyword-example.pdf")}
+        files = {
+            15: SimpleNamespace(fileNameStore="keyword-example.pdf"),
+            16: SimpleNamespace(fileNameStore="keyword-blocked.pdf"),
+        }
         # Step 04 đặt Z trước A. ID Chroma và thứ tự chữ cái đều không biểu thị thứ tự đọc này.
         chunks = [
             (1, 10, "Quyền ở cuối"),
@@ -449,6 +516,11 @@ class SecurityTests(TestCase):
                 CREATE TABLE embeddings (id INTEGER, embedding_id TEXT, segment_id TEXT);
                 CREATE TABLE embedding_metadata (id INTEGER, key TEXT, string_value TEXT, int_value INTEGER);
                 INSERT INTO segments VALUES ('segment-a', 'collection-a');
+                INSERT INTO segments VALUES ('segment-b', 'collection-b');
+                INSERT INTO embeddings VALUES (6, '6', 'segment-b');
+                INSERT INTO embedding_metadata VALUES (6, 'hierarchy_text', 'Quyền bị giới hạn', NULL);
+                INSERT INTO embedding_metadata VALUES (6, 'chroma:document', 'Nội dung bị giới hạn', NULL);
+                INSERT INTO embedding_metadata VALUES (6, 'page', NULL, 1);
             """)
             for chunk_id, page, title in chunks:
                 db.execute("INSERT INTO embeddings VALUES (?, ?, 'segment-a')", (chunk_id, str(chunk_id)))
@@ -457,14 +529,19 @@ class SecurityTests(TestCase):
                     (chunk_id, "chroma:document", f"Đoạn {chunk_id}", None),
                     (chunk_id, "page", None, page),
                 ])
-        with patch.object(rag, "chroma_sqlite_path", return_value=db_file):
-            result = rag.find_hierarchy_text_ByWordsInQuestion("quyen", {"collection-a": ("index-a", 15)}, files)
-        self.assertEqual([row["id_node"] for row in result], [4, 2, 3, 1])
-        self.assertEqual([row["page"] for row in result], [1, 1, 2, 10])
+        collections = {"collection-a": ("index-a", 15), "collection-b": ("index-b", 16)}
+        with (
+            patch.object(rag, "chroma_sqlite_path", return_value=db_file),
+            patch.object(rag, "get_answer_in_pdf_chunks", return_value=[1, 3, 4]) as filter_chunks,
+        ):
+            result = rag.find_hierarchy_text_ByWordsInQuestion("quyen", collections, files, allowed_file_ids={15})
+        filter_chunks.assert_called_once_with("quyen", ["Quyền Z", "Quyền A", "Quyền ở trang hai", "Quyền ở cuối"])
+        self.assertEqual([row["id_node"] for row in result], [4, 3, 1, 6])
+        self.assertEqual([row["page"] for row in result], [1, 2, 10, 1])
         self.assertTrue(all(row["word"] == "quyen" for row in result))
 
-    def test_answer_prompt_bounds_context_and_preserves_citations(self):
-        # Mô phỏng nhiều đoạn trùng và một lượt cũ có liên quan đến câu hỏi mới.
+    def test_answer_prompt_sends_all_pdf_chunks_and_preserves_citations(self):
+        # Dùng số đoạn và độ dài vượt các giới hạn ngữ cảnh trước đây.
         rag = importlib.import_module("chat_with_rag_handle.chat_handle")
         files = {1: SimpleNamespace(fileName="Hướng dẫn", extention=".pdf")}
         hierarchy = "Hồ sơ"
@@ -480,71 +557,36 @@ class SecurityTests(TestCase):
             )
             for index in range(3, 200)
         ]
-        history = [
-            (SimpleNamespace(id=1, role="user", text_chat="Giấy phép"), set()),
-            (SimpleNamespace(id=2, role="a.i", text_chat="[Hướng dẫn.pdf, trang 3]\nĐiều kiện giấy phép."), {1}),
-            (SimpleNamespace(id=3, role="user", text_chat="Lịch nghỉ lễ"), set()),
-            (SimpleNamespace(id=4, role="a.i", text_chat="Không có nguồn"), set()),
-            (SimpleNamespace(id=5, role="user", text_chat="Bản công chứng"), set()),
-            (SimpleNamespace(id=6, role="user", text_chat="Bản chính"), set()),
-        ]
-
         question = "Hồ sơ giấy phép"
-        encoded, _ = rag._build_answer_context(question, documents, history, files)
-        context = json.loads(encoded)
-        self.assertEqual(len(context["pdf_chunks"]), len(documents))
-        self.assertEqual(context["pdf_chunks"][:4], ["Hồ sơ", "Hồ sơ", "", "Mục 3"])
-        self.assertNotIn("Cần chuẩn bị bản chính.", encoded)
-        self.assertEqual([record["text_chat"] for record in context["history"] if record["role"] == "user"],
-                         ["Giấy phép", "Bản công chứng", "Bản chính"])
-        ids = [source["source_id"] for source in context["sources"]]
-        self.assertEqual(ids, list(range(1, len(ids) + 1)))
-        history_id = next(record["source_ids"][0] for record in context["history"] if record["source_ids"])
-
-        calls = []
+        headings = [document.metadata["hierarchy"] for document in documents]
         queried_indexes = []
-        late_index = context["pdf_chunks"].index("Mục 65") + 1
+        late_index = headings.index("Mục 65") + 1
 
         def fake_model(prompt):
-            # Mỗi lần gọi model chat phải nhận đúng dữ liệu của bước hiện tại.
-            instructions = prompt.messages[0].content
             message = prompt.messages[-1].content
-            if "Lịch sử (JSON):\n" in instructions:
-                calls.append("history")
-                self.assertEqual(prompt.messages[0].type, "system")
-                self.assertEqual(prompt.messages[-1].type, "human")
-                self.assertEqual(message, f"Câu hỏi:\n{question}")
-                self.assertEqual(json.loads(instructions.split("Lịch sử (JSON):\n", 1)[1]), [
-                    {"role": item["role"], "text_chat": item["text_chat"]} for item in context["history"]
-                ])
-                return "Điều kiện giấy phép."
-
-            calls.append("combine")
             evidence_json = message.split("Kết quả đã chọn (JSON):\n", 1)[1]
-            self.assertLessEqual(len(evidence_json.encode("utf-8")), self.settings.CHAT_CONTEXT_MAX_BYTES)
+            self.assertGreater(len(evidence_json.encode("utf-8")), 14_000)
             evidence = json.loads(evidence_json)
-            self.assertEqual(evidence["history_answer"], "Điều kiện giấy phép.")
-            self.assertEqual(len(evidence["pdf_chunks"]), 2)
-            self.assertEqual(evidence["pdf_chunks"][0]["text"], "Cần chuẩn bị bản chính.")
-            self.assertTrue(evidence["pdf_chunks"][1]["text"].startswith("Đoạn trang 65."))
-            expected_sources = {history_id, *(chunk["source_id"] for chunk in evidence["pdf_chunks"])}
-            self.assertEqual({source["source_id"] for source in evidence["sources"]}, expected_sources)
+            self.assertGreater(len(evidence["pdf_chunks"]), 100)
+            self.assertEqual(
+                [chunk["text"] for chunk in evidence["pdf_chunks"]],
+                [document.page_content for document in documents],
+            )
+            self.assertEqual({source["source_id"] for source in evidence["sources"]},
+                             {chunk["source_id"] for chunk in evidence["pdf_chunks"]})
             return json.dumps({"sections": [
                 {"source_id": evidence["pdf_chunks"][0]["source_id"], "text": "Chuẩn bị bản chính."},
             ]}, ensure_ascii=False)
 
         def fake_decision(**kwargs):
-            calls.append("pdf")
             self.assertEqual(kwargs["model"], "fixture-decision")
-            self.assertEqual(set(kwargs["state"]), {"câu_hỏi", "các_đoạn"})
             self.assertEqual(kwargs["state"]["câu_hỏi"], question)
             indexes = [int(index) for index in kwargs["questions"]]
             queried_indexes.extend(indexes)
             self.assertLessEqual(len(indexes), self.settings.HEADING_DECISION_BATCH_SIZE)
             self.assertEqual(kwargs["state"]["các_đoạn"].splitlines(), [
-                f"{index}. {context['pdf_chunks'][index - 1]}" for index in indexes
+                f"{index}. {headings[index - 1]}" for index in indexes
             ])
-            # Hai tiêu đề trùng cùng được chọn và một tiêu đề ở nhóm sau vẫn giữ đúng index.
             return SimpleNamespace(truncated=False, answers={
                 str(index): SimpleNamespace(type="noul", noul=score)
                 for index, score in ((late_index, 0.9), (2, 0.85), (1, 0.8), (4, 0.2), (999, 0.99))
@@ -557,13 +599,11 @@ class SecurityTests(TestCase):
             patch.object(rag, "OpenRouter") as router,
         ):
             router.return_value.__enter__.return_value.decisions.create.side_effect = fake_decision
-            answer, used_files = rag.step_03_get_result(question, documents, history, files)
-        self.assertEqual(calls[0], "history")
-        self.assertEqual(calls[-1], "combine")
-        self.assertGreater(calls.count("pdf"), 1)
-        self.assertEqual(queried_indexes, [
-            index for index, value in enumerate(context["pdf_chunks"], 1) if value
-        ])
+            indexes = rag.get_answer_in_pdf_chunks(question, headings)
+            self.assertEqual(indexes, [1, 2, late_index])
+            answer, used_files = rag.step_03_get_result(question, documents, files)
+            self.assertGreater(router.return_value.__enter__.return_value.decisions.create.call_count, 1)
+        self.assertEqual(queried_indexes, [index for index, value in enumerate(headings, 1) if value])
         self.assertIn("[Hướng dẫn.pdf, trang 2]", answer)
         self.assertIn("Chuẩn bị bản chính.", answer)
         self.assertEqual(used_files, {1})
@@ -583,35 +623,36 @@ class SecurityTests(TestCase):
             ), {1}),
         ]
 
-        def fake_model(prompt):
-            message = prompt.messages[-1].content
-            if "Lịch sử (JSON):\n" in prompt.messages[0].content:
-                self.assertEqual(message, "Câu hỏi:\nBao lâu?")
-                return "Thời hạn là hai ngày."
+        messages, source_records = rag._build_history_context(history, files)
+        sources = {index: rag._source_metadata(source, index) for index, source in enumerate(source_records, 1)}
 
-            evidence = json.loads(message.split("Kết quả đã chọn (JSON):\n", 1)[1])
-            self.assertEqual(evidence["history_answer"], "Thời hạn là hai ngày.")
-            self.assertEqual(evidence["pdf_chunks"], [])
-            self.assertEqual(evidence["sources"], [
-                {"source_id": 2, "citation": "[Mẫu.pdf, trang 2]", "hierarchy": "Phần B"},
-            ])
-            return '{"sections":[{"source_id":2,"text":"Thời hạn là hai ngày."}]}'
+        def fake_model(prompt):
+            self.assertEqual(prompt.messages[0].type, "system")
+            self.assertEqual(prompt.messages[-1].type, "human")
+            self.assertEqual(prompt.messages[-1].content, "Câu hỏi:\nBao lâu?")
+            payload = json.loads(prompt.messages[0].content.split("Lịch sử (JSON):\n", 1)[1])
+            self.assertEqual(payload, [{"role": row["role"], "text_chat": row["text_chat"]} for row in messages])
+            return "Thời hạn là hai ngày."
 
         with patch.object(rag, "_chat_model", return_value=RunnableLambda(fake_model)):
-            answer, files_used = rag.step_03_get_result("Bao lâu?", [], history, files)
-        self.assertIn("[Mẫu.pdf, trang 2]", answer)
-        self.assertIn("Phần B", answer)
-        self.assertEqual(files_used, {1})
+            answer = rag.get_answer_in_history("Bao lâu?", messages)
+        self.assertEqual(answer, "Thời hạn là hai ngày.")
+        self.assertEqual(rag._history_excerpt_source_ids(answer, messages, sources), [2])
+        self.assertEqual(sources[2]["citation"], "[Mẫu.pdf, trang 2]")
+        self.assertEqual(sources[2]["hierarchy"], "Phần B")
 
         with patch.object(rag, "_chat_model", return_value=RunnableLambda(lambda _prompt: "no_ans")):
-            answer, files_used = rag.step_03_get_result("Ai ký?", [], history, files)
-        self.assertEqual((answer, files_used), (rag.NO_RELEVANT_REPLY, set()))
+            self.assertEqual(rag.get_answer_in_history("Ai ký?", messages), "")
 
-    def test_history_retains_definition_after_excerpt_limit(self):
+    def test_history_sends_every_message_and_accepts_long_verified_answer(self):
         rag = importlib.import_module("chat_with_rag_handle.chat_handle")
         files = {15: SimpleNamespace(fileName="Luật Doanh nghiệp", extention=".pdf")}
         question = "Vốn điều lệ là gì"
-        definition = "Vốn điều lệ là tổng giá trị tài sản đã góp hoặc cam kết góp."
+        definition = (
+            "Vốn điều lệ là tổng giá trị tài sản đã góp hoặc cam kết góp. "
+            + "Quy định chi tiết về tài sản và cam kết góp vốn. " * 40
+            + "Đây là phần giải thích cuối cùng."
+        )
         citation = "[Luật Doanh nghiệp.pdf, trang 5]"
         heading = "Điều 4 Giải thích từ ngữ - 34"
         # Nội dung cần tìm ở cuối câu trả lời cũ, sau giới hạn cắt đầu đoạn.
@@ -621,40 +662,38 @@ class SecurityTests(TestCase):
             + "Nội dung khác trong phần giải thích. " * 100
             + "\n\n" + citation + "\nMục trích dẫn: " + heading + "\n" + definition
         )
-        self.assertGreater(old_answer.index(definition), self.settings.CHAT_CONTEXT_EXCERPT_CHARS)
-        messages = [
+        self.assertGreater(len(definition), 1_400)
+        stored = [
             ("user", "Giải thích các từ ngữ", set()),
             ("a.i", old_answer, {15}),
             ("user", "Thủ tục đăng ký", set()),
             ("a.i", "[Luật Doanh nghiệp.pdf, trang 2]\n" + "Thủ tục đăng ký. " * 150, {15}),
             ("user", "Thủ tục đổi tên", set()),
             ("a.i", "[Luật Doanh nghiệp.pdf, trang 3]\n" + "Thủ tục đổi tên. " * 150, {15}),
+            ("user", "Ai là người đại diện?", set()),
+            ("a.i", "[Luật Doanh nghiệp.pdf, trang 4]\nNội dung người đại diện.", {15}),
+            ("user", "Hồ sơ nộp ở đâu?", set()),
+            ("a.i", "[Luật Doanh nghiệp.pdf, trang 6]\nNơi tiếp nhận hồ sơ.", {15}),
         ]
         history = [(SimpleNamespace(id=index, role=role, text_chat=text), ids)
-                   for index, (role, text, ids) in enumerate(messages, 1)]
+                   for index, (role, text, ids) in enumerate(stored, 1)]
 
-        encoded, _ = rag._build_answer_context(question, [], history, files)
-        context = json.loads(encoded)
-        item = next(item for item in context["history"] if definition in item["text_chat"])
-        self.assertEqual(item["text_chat"], f"{citation}\nMục trích dẫn: {heading}\n{definition}")
-        expected_id = item["source_ids"][0]
+        messages, source_records = rag._build_history_context(history, files)
+        self.assertEqual(messages[1]["text_chat"], old_answer)
+        expected_id = messages[1]["source_ids"][1]
 
         def fake_model(prompt):
             instructions, human = (message.content for message in prompt.messages)
-            if "Lịch sử (JSON):\n" in instructions:
-                payload = json.loads(instructions.split("Lịch sử (JSON):\n", 1)[1])
-                self.assertEqual(human, f"Câu hỏi:\n{question}")
-                self.assertTrue(any(definition in record["text_chat"] for record in payload))
-                return definition
-            evidence = json.loads(human.split("Kết quả đã chọn (JSON):\n", 1)[1])
-            self.assertEqual(evidence["sources"], [{"source_id": expected_id, "citation": citation, "hierarchy": heading}])
-            return json.dumps({"sections": [{"source_id": expected_id, "text": definition}]}, ensure_ascii=False)
+            payload = json.loads(instructions.split("Lịch sử (JSON):\n", 1)[1])
+            self.assertEqual(human, f"Câu hỏi:\n{question}")
+            self.assertEqual(payload, [{"role": role, "text_chat": text} for role, text, _ in stored])
+            return definition
 
         with patch.object(rag, "_chat_model", return_value=RunnableLambda(fake_model)):
-            answer, used_files = rag.step_03_get_result(question, [], history, files)
-        self.assertIn(definition, answer)
-        self.assertIn(citation, answer)
-        self.assertEqual(used_files, {15})
+            answer = rag.get_answer_in_history(question, messages)
+        sources = {index: rag._source_metadata(source, index) for index, source in enumerate(source_records, 1)}
+        self.assertEqual(answer, definition)
+        self.assertEqual(rag._history_excerpt_source_ids(answer, messages, sources), [expected_id])
 
     def test_chat_combine_rejects_pdf_source_not_selected(self):
         rag = importlib.import_module("chat_with_rag_handle.chat_handle")
@@ -667,13 +706,79 @@ class SecurityTests(TestCase):
             for index in (1, 2)
         ]
         invented = rag.DocumentAnswer(sections=[rag.AnswerSection(source_id=2, text="Đoạn bị loại.")])
-        with (
-            patch.object(rag, "_chat_model", side_effect=AssertionError("Lịch sử trống không gọi model")),
-            patch.object(rag, "step_03_get_answer_in_pdf_chunks", return_value=[1]),
-            patch.object(rag, "step_03_get_answer_combine", return_value=invented),
-        ):
+        with patch.object(rag, "step_03_get_answer_combine", return_value=invented):
             with self.assertRaisesRegex(ValueError, "ngoài các đoạn"):
-                rag.step_03_get_result("Mẫu", documents, [], files)
+                rag.step_03_get_result("Mẫu", documents[:1], files)
+
+    def test_chat_logs_the_failed_stage_and_keeps_error_details_on_server(self):
+        headers, _ = self.register()
+        session = self.add_chat_session(headers)
+        self.upload(headers)
+        route = f"/api/chat?phien_chat={session['id']}"
+        rag = importlib.import_module("chat_with_rag_handle.chat_handle")
+        cases = [
+            ("step_00_load_history", "đọc quyền tài liệu và lịch sử phiên"),
+            ("get_answer_in_history", "tìm câu trả lời trong lịch sử"),
+            ("find_hierarchy_text_ByWordsInQuestion", "tìm tài liệu theo từ khóa"),
+            ("step_03_get_result", "tổng hợp câu trả lời từ PDF"),
+        ]
+        with (
+            patch.object(type(self.settings), "openrouter", SimpleNamespace(modelEmbedding="fixture")),
+            patch.object(self.guard.secure, "_question_is_sensitive", return_value=False),
+            patch.object(rag, "chroma_store_exists", return_value=True),
+            patch.object(rag, "open_chroma_store"),
+            patch.object(rag, "_find_user_collections", return_value={}),
+        ):
+            for function, stage in cases:
+                with (
+                    self.subTest(stage=stage),
+                    patch.object(rag, function, side_effect=RuntimeError("fixture-secret")),
+                    self.assertLogs(rag.logger.name, "ERROR") as logs,
+                ):
+                    response = self.client.post(route, headers=headers, json={"text_chat": "Câu hỏi mẫu"})
+                    self.assertEqual(response.status_code, 500, response.text)
+                    self.assertIn(stage, logs.output[0])
+                    self.assertIn("RuntimeError", logs.output[0])
+                    self.assertNotIn("fixture-secret", response.text + "".join(logs.output))
+        self.assertEqual(self.client.get(route, headers=headers).json(), [])
+
+    def test_chat_rolls_back_both_messages_if_saving_the_answer_fails(self):
+        headers, registration = self.register()
+        session = self.add_chat_session(headers)
+        route = f"/api/chat?phien_chat={session['id']}"
+        rag = importlib.import_module("chat_with_rag_handle.chat_handle")
+        with self.db.SessionLocal() as db:
+            user = db.scalar(select(self.backend.User).where(self.backend.User.phone == registration.json()["phone"]))
+            path = self.db.DB_PATH.parent / user.db_chat_name
+        # Để SQLite ghi câu hỏi trước, rồi báo lỗi khi chèn câu trả lời trong cùng giao dịch.
+        with closing(connect(path)) as chat_db, chat_db:
+            chat_db.executescript("""
+                CREATE TRIGGER reject_answer BEFORE INSERT ON chat
+                WHEN NEW.role = 'a.i'
+                BEGIN
+                    SELECT RAISE(ABORT, 'fixture-secret');
+                END;
+            """)
+
+        with (
+            patch.object(type(self.settings), "openrouter", SimpleNamespace()),
+            patch.object(self.guard.secure, "_question_is_sensitive", return_value=False),
+            patch.object(rag, "step_03_get_result", return_value=("Câu trả lời mẫu", set())),
+        ):
+            with self.assertLogs(rag.logger.name, "ERROR") as logs:
+                failed = self.client.post(route, headers=headers, json={"text_chat": "Câu hỏi mẫu"})
+            self.assertEqual(failed.status_code, 500, failed.text)
+            self.assertIn("lưu lượt chat", logs.output[0])
+            self.assertNotIn("fixture-secret", failed.text + "".join(logs.output))
+            self.assertEqual(self.client.get(route, headers=headers).json(), [])
+
+            with closing(connect(path)) as chat_db, chat_db:
+                chat_db.execute("DROP TRIGGER reject_answer")
+            retried = self.client.post(route, headers=headers, json={"text_chat": "Câu hỏi mẫu"})
+            self.assertEqual(retried.status_code, 201, retried.text)
+
+        history = self.client.get(route, headers=headers).json()
+        self.assertEqual([message["text_chat"] for message in history], ["Câu hỏi mẫu", "Câu trả lời mẫu"])
 
     def test_chat_reports_region_restriction_and_continues_keyword_search(self):
         # Dùng phản hồi mẫu để phân biệt lỗi khu vực với lỗi quyền chung.
